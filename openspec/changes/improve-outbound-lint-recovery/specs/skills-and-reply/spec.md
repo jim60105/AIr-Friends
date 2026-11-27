@@ -14,7 +14,7 @@ The opt-in stock Traditional Chinese checker SHALL accept the bundled converter'
 
 #### Scenario: A must-fix finding blocks delivery
 
-- **GIVEN** the stock checker is configured and no check is unavailable
+- **GIVEN** the stock checker is the first rejecting check in configured order and no check is unavailable
 - **WHEN** the bundled converter's check outcome would be `2` (must fix)
 - **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_REJECTED` with exit code `2`, without a platform write or payload mutation
 
@@ -24,6 +24,11 @@ The opt-in stock Traditional Chinese checker SHALL accept the bundled converter'
 - **WHEN** conversion cannot run, including a usage error, unreadable input, missing required data, or an unexpected exception
 - **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE` even if another checker rejects
 - **AND** it SHALL contain no diagnostic data
+
+#### Scenario: Runtime identity cannot modify the stock checker
+
+- **WHEN** the stock image runs under its default runtime identity
+- **THEN** that identity SHALL NOT be able to modify the adapter, its converter code or tables, or replace them through a writable parent directory
 
 ### Requirement: Reaction CLI Help Is Local
 
@@ -68,7 +73,7 @@ Delivery SHALL proceed only when every check passes its verdict contract. Generi
 - **GIVEN** a passing checker emits verbose output, and a rejecting checker reports a blocking finding after warnings or context
 - **WHEN** the diagnostic is built from stdout and stderr
 - **THEN** it SHALL omit passing output and put a recognized blocking finding before lower-priority rejecting-checker output
-- **AND** the finding SHALL include its checker label and the rule, payload location, and correction when provided
+- **AND** the finding SHALL include its checker label and the rule, payload location, and correction when provided, without requiring space for the absolute payload path
 - **AND** byte-identical lines within a check SHALL be deduplicated
 - **AND** the complete serialized result line, including the HTTP status suffix when forwarded by the CLI, SHALL fit within 1,024 UTF-8 bytes without splitting a code point or JSON escape
 - **AND** the truncation flag SHALL remain outside the diagnostic text and indicate clipping or omitted output from a rejecting checker
@@ -232,13 +237,48 @@ The `react-message` skill SHALL add an emoji reaction to the message that trigge
 - **THEN** the reaction SHALL be added to `context.triggerMessageId`
 - **AND** it SHALL NEVER target a message the bot itself sent
 
+### Requirement: Consumer Skill Handoff Regression Suite
+
+The combined skill-handoff suite SHALL drive real orchestration, Skill API, session registry and reply/file/reaction handlers with the shared mock ACP fixture and mock platform. Both spawn shapes SHALL preserve authored native skill discovery, shared root/script inventory and current-session JWT/staging isolation.
+
+#### Scenario: Both spawn shapes
+
+- **WHEN** per-spawn and pooled OMP stage a payload and invoke a delivered absolute skill script path
+- **THEN** the current session SHALL deliver its expected reply/file/reaction through the real handler chain with its own JWT and staging location.
+
+#### Scenario: Isolation and retry
+
+- **WHEN** a sibling JWT/staging path is presented or a session finishes without a response
+- **THEN** the existing shared denial/retry rules SHALL remain and no sibling delivery or duplicate response SHALL occur.
+
+#### Scenario: OpenCode consumer path
+
+- **WHEN** OpenCode performs the same existing skill handoff
+- **THEN** its current discovery, callback, script-entry and delivery outcomes SHALL remain unchanged.
+
+#### Scenario: File and reaction responses retain summary behavior
+
+- **WHEN** a turn delivers a file-only or reaction-only response
+- **THEN** neither SHALL become a text-reply summary trigger
+- **AND** retry SHALL remain suppressed for a file response or a reaction without eligible text lint recovery evidence
+
+#### Scenario: Literal instructions and one retry
+
+- **WHEN** a turn has no recorded response in either spawn shape
+- **THEN** the existing retry SHALL run once with the active literal session ID, script root and staging path; a second missing response SHALL follow the current failure path.
+
+#### Scenario: Consumer coverage stays cross-component
+
+- **WHEN** the combined suite asserts a delivery, rejection or retry
+- **THEN** it SHALL exercise the real orchestration and Skill API/handler chain rather than duplicate a single-component wiring or schema assertion.
+
 ### Requirement: Recorded-Response And Durable-Submission Retry Suppression
 
 A recorded reply, reaction, or file delivery SHALL suppress missing-response retry, subject to the documented pre-delivery lint exception for a reaction alone. Durable email submission or uncertainty SHALL suppress a new mail submission and quota rollback.
 
 #### Scenario: Session with a recorded response is not retried
 
-- **GIVEN** an agent completes after a successful `send-reply`, an intentional reaction-only response, or a `send-file` file send
+- **GIVEN** the turn has a confirmed reply or file delivery, or only a reaction without eligible text lint recovery evidence
 - **WHEN** the missing-response check runs
 - **THEN** the retry mechanism SHALL NOT trigger
 
@@ -259,7 +299,7 @@ A recorded reply, reaction, or file delivery SHALL suppress missing-response ret
 
 ### Requirement: Retry on Missing Reply
 
-The system SHALL offer the existing bounded same-session retry after `end_turn` when no supported response was recorded, or when the only recorded response is a reaction and trusted current-turn evidence shows an unresolved pre-delivery `send-reply` lint rejection that is safe to retry.
+The system SHALL use the existing bounded same-session retry after `end_turn` when no supported response was recorded. A Discord or Misskey message turn with only its own confirmed reaction SHALL also be eligible when its trusted pre-delivery `send-reply` lint rejection is unresolved and safe to correct.
 
 #### Scenario: Successful retry produces reply
 
@@ -276,9 +316,9 @@ The system SHALL offer the existing bounded same-session retry after `end_turn` 
 
 #### Scenario: Reaction alone does not resolve a lint-rejected intended reply
 
-- **GIVEN** a Discord or Misskey turn recorded a successful reaction and an authenticated `send-reply` lint rejection before the platform was reached
-- **WHEN** the agent ends the turn with no recorded reply or file delivery, no competing side effect in flight, and no text dispatch begun
-- **THEN** the same ACP session SHALL receive at most the existing one corrective prompt for the intended text
+- **GIVEN** a live Discord or Misskey message session recorded its own successful reaction and an authenticated `send-reply` lint rejection before the platform was reached
+- **WHEN** the agent ends the turn cleanly with no recorded reply or file delivery, no competing side effect in flight, no text dispatch begun, and the retry budget still available
+- **THEN** the same ACP session SHALL receive one corrective prompt if those conditions still hold at dispatch
 - **AND** a corrected reply delivered before or during that corrective turn SHALL prevent any further corrective send
 - **AND** if the retry ends without the text or another suppressing delivery, the outcome SHALL remain unsuccessful while retaining the actual reaction flag
 
@@ -289,6 +329,24 @@ The system SHALL offer the existing bounded same-session retry after `end_turn` 
 - **THEN** it SHALL NOT trigger the lint-rejection exception
 - **AND** a text dispatch already started, an unsettled side effect, an interrupted turn, or an active crash-recovery fence SHALL NOT authorize the exceptional retry
 - **AND** competing text requests during the exceptional corrective turn SHALL admit at most one new platform text dispatch
+
+#### Scenario: Neighboring turns cannot supply a delivery receipt
+
+- **GIVEN** two active message sessions share a platform channel and only one has a trusted text lint rejection
+- **WHEN** the host decides if the rejecting session has responded or is eligible for lint recovery
+- **THEN** it SHALL use that session's confirmed reply, file, and reaction receipts and ignore the other session's deliveries
+
+#### Scenario: Failed corrective turn retains confirmed side effects
+
+- **GIVEN** a lint-rejection correction has been armed and a reaction was confirmed
+- **WHEN** the correction fails, is cancelled, or throws after an ambiguous text dispatch with no confirmed text or file response
+- **THEN** it SHALL return an unsuccessful outcome with the recorded reaction flag, and SHALL NOT send a fallback or authorize another corrective turn
+
+#### Scenario: A reaction cannot resolve a lint rejection after the ordinary retry
+
+- **GIVEN** an ordinary missing-response retry has consumed the existing retry budget
+- **WHEN** it ends with only a reaction and otherwise eligible text lint rejection
+- **THEN** it SHALL return an unsuccessful outcome with the recorded reaction flag, without a fallback or another prompt
 
 #### Scenario: Retry prompt explains the cause and the correct pattern
 
@@ -384,9 +442,9 @@ Ordinary corrective prompts SHALL explain the absence of a recorded response, li
 
 - **GIVEN** a recorded reaction and a trusted pre-delivery text lint rejection eligible for correction
 - **WHEN** the lint-recovery prompt is built
-- **THEN** it SHALL direct the agent to use the existing tool result to revise the same staged draft and rerun `send-reply` with the literal session id and path
+- **THEN** it SHALL direct the agent to use the existing tool result to revise the same staged draft and rerun `send-reply` using the literal session id and the absolute filename from the rejected call
 - **AND** it SHALL NOT request another reaction or substitute a different delivery skill
-- **AND** it SHALL NOT copy checker output or payload contents into the prompt
+- **AND** it SHALL NOT copy checker output, payload contents, or the request's filename into the prompt
 
 #### Scenario: Retry prompt instructions carry no unexpanded shell tokens
 

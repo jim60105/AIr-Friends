@@ -9,7 +9,7 @@ The stock outbound lint example treats review-only Traditional Chinese findings 
 - Publish an opt-in, AIr-Friends-owned adapter for the bundled Traditional Chinese converter. Accept clean and review-only results, reject must-fix findings, and distinguish checker failure from a rejection. Generic checkers keep their current nonzero-exit behavior.
 - Put a bounded blocking finding near the start of the existing typed rejection result. Verify the finding reaches the model through pinned OMP `execute`, and retain metadata-only ACP lint failure logs.
 - Make `react-message --help` work without session identity. Clarify in the reply prompt and skill instructions that optional reaction discovery must not delay text delivery. The prompt and skill wording receive human review, as described in the design's Prompt Guidance Review.
-- Use trusted Skill API evidence of a pre-delivery `send-reply` lint rejection to keep the existing bounded missing-response recovery available when the reaction is the only recorded response and another reply cannot already have reached the platform. Intentional reaction-only responses still count.
+- Use the owning Discord or Misskey session's confirmed receipts and trusted pre-delivery `send-reply` lint rejection to keep the existing bounded missing-response recovery available when only its reaction was delivered and no text dispatch has started. Intentional reaction-only responses still count.
 - Replace the stock configuration examples that point directly at the raw converter. The configured checker list remains an ordered array of absolute paths and stays disabled by default.
 
 ## Capabilities
