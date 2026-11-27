@@ -779,15 +779,10 @@ export class ContextAssembler {
   private formatEmojiSectionWithBudget(emojis: PlatformEmoji[], tokenBudget: number): string {
     const MAX_EMOJIS = 50;
 
-    const header = [
-      "## Available Custom Emojis",
-      "",
-      "You can use these custom emojis in your replies (embed in text) or as reactions. Format: <e> = emoji, <t> = text embed, <r> = reaction. Note that you should use the raw content inside those tags, they may be another <xml> tag or :text: format. Strictly use those emojis and never make up new ones that are not in this list. Any emoji not on the list cannot be used.",
-      "",
-    ];
-
-    const headerTokens = estimateTokens(header.join("\n"));
-    if (headerTokens >= tokenBudget) return "";
+    const fixedPrefix = `## Available Custom Emojis\n\n${EMOJI_LEGEND}`;
+    const trailingNewline = "\n";
+    const fixedTokens = estimateTokens(fixedPrefix) + estimateTokens(trailingNewline);
+    if (fixedTokens > tokenBudget) return "";
 
     // Group by category
     const grouped = new Map<string, PlatformEmoji[]>();
@@ -799,46 +794,36 @@ export class ContextAssembler {
       grouped.get(category)!.push(emoji);
     }
 
-    const lines = [...header];
-    let usedTokens = headerTokens;
+    // A sole uncategorized input group is the implicit default; it gets no
+    // heading even when later admission leaves other groups unrepresented.
+    const soleUncategorized = grouped.size === 1 && grouped.has("Uncategorized");
+
+    const fragments: string[] = [];
+    let usedTokens = fixedTokens;
     let count = 0;
 
     for (const [category, categoryEmojis] of grouped) {
       if (count >= MAX_EMOJIS) break;
 
-      const categoryHeader = `### ${category}`;
-      const categoryHeaderTokens = estimateTokens(categoryHeader);
-      if (usedTokens + categoryHeaderTokens > tokenBudget) break;
-
-      lines.push(categoryHeader);
-      usedTokens += categoryHeaderTokens;
+      // Hold the blank-line separator and heading until this group admits its
+      // first complete row, so an empty group never leaves an orphan heading.
+      const groupPrefix = soleUncategorized ? "\n\n" : `\n\n### ${category}\n`;
+      let firstInGroup = true;
 
       for (const emoji of categoryEmojis) {
         if (count >= MAX_EMOJIS) break;
 
-        // Mark reaction restrictions so a restricted emoji is not presented as
-        // universally usable. `localOnly` is deliberately not annotated: it is
-        // visibility metadata, not a reaction restriction.
-        const restrictions: string[] = [];
-        if (emoji.isSensitive) restrictions.push("sensitive");
-        if ((emoji.roleIdsThatCanBeUsedThisEmojiAsReaction?.length ?? 0) > 0) {
-          restrictions.push("role-restricted");
-        }
+        const row = formatEmojiRow(emoji);
+        const fragment = firstInGroup ? groupPrefix + row : `\n${row}`;
+        const fragmentTokens = estimateTokens(fragment);
 
-        const line = restrictions.length > 0
-          ? `<e><t>${emoji.useInText}</t><r>${emoji.useAsReaction}</r></e> (reaction restricted: ${
-            restrictions.join(", ")
-          })`
-          : `<e><t>${emoji.useInText}</t><r>${emoji.useAsReaction}</r></e>`;
-        const lineTokens = estimateTokens(line);
+        if (usedTokens + fragmentTokens > tokenBudget) break;
 
-        if (usedTokens + lineTokens > tokenBudget) break;
-
-        lines.push(line);
-        usedTokens += lineTokens;
+        fragments.push(fragment);
+        usedTokens += fragmentTokens;
         count++;
+        firstInGroup = false;
       }
-      lines.push("");
     }
 
     if (count > 0 && isFinite(tokenBudget)) {
@@ -850,7 +835,7 @@ export class ContextAssembler {
       });
     }
 
-    return count > 0 ? lines.join("\n") : "";
+    return count > 0 ? fixedPrefix + fragments.join("") + trailingNewline : "";
   }
 
   /**
@@ -1323,6 +1308,50 @@ export class ContextAssembler {
     // Return only messages after the /clear message
     return messages.slice(lastClearIndex + 1);
   }
+}
+
+/** Reaction keys the adapters publish as Discord `name:id`. */
+const DISCORD_REACTION_KEY = /^[A-Za-z0-9_]+:\d+$/;
+
+/** One shared legend for both reply and spontaneous prompt paths. */
+const EMOJI_LEGEND =
+  "Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, copy everything after `| text:` when present. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.";
+
+/**
+ * Render one compact catalog row: the exact reaction value first, then any
+ * animation or restriction annotation, then a literal text override.
+ */
+function formatEmojiRow(emoji: PlatformEmoji): string {
+  const reaction = emoji.useAsReaction;
+  const text = emoji.useInText;
+  const discordShaped = DISCORD_REACTION_KEY.test(reaction);
+  let reactionPart = reaction;
+  let textPart = "";
+
+  if (text === reaction) {
+    // A Discord-shaped shared value is ambiguous with a static wrapper, so the
+    // explicit override form disambiguates it.
+    if (discordShaped) textPart = ` | text: ${text}`;
+  } else if (discordShaped) {
+    if (text === `<a:${reaction}>`) {
+      reactionPart += " (animated)";
+    } else if (text !== `<:${reaction}>`) {
+      textPart = ` | text: ${text}`;
+    }
+  } else {
+    textPart = ` | text: ${text}`;
+  }
+
+  const restrictions: string[] = [];
+  if (emoji.isSensitive) restrictions.push("sensitive");
+  if ((emoji.roleIdsThatCanBeUsedThisEmojiAsReaction?.length ?? 0) > 0) {
+    restrictions.push("role-restricted");
+  }
+  if (restrictions.length > 0) {
+    reactionPart += ` (reaction restricted: ${restrictions.join(", ")})`;
+  }
+
+  return reactionPart + textPart;
 }
 
 /**
