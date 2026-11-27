@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Added a dialogue and quoted-speech section to `writing-style-guideline` covering one-word replies, polarity echo, and maxim-closing turns
 
 ### Changed
+- The custom emoji catalog renders one compact line per emoji with the exact platform reaction value first, a shared legend explaining text values, and the same 50-entry and token-budget limits. The `react-message` skill now copies that first value verbatim.
 - Pruned the `agent-browser` skill to a single reference page and removed its bundled reference documents and shell templates
 - Chat turns now judge delivery from the owning session's confirmed reply, reaction and file receipts instead of channel-scoped ledgers, so a neighbouring turn cannot satisfy the response gate. Diagnostics are more compact: a recognized finding keeps its bounded location, rule and fix before any clipped detail, and the complete rejection line stays within 1,024 bytes. When a reaction succeeds but the outbound checker rejects the staged text, the host allows exactly one same-session corrective text dispatch; a fenced, replaced, or already-dispatched turn gets no corrective prompt.
 - Relaxed the reply prompt reaction guidance: the agent may add at most one reaction and may react alongside a text reply, without requiring the reaction to precede delivery

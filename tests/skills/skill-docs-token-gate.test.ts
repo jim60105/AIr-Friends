@@ -16,6 +16,7 @@ import { MemoryStore } from "@core/memory-store.ts";
 import { WorkspaceManager } from "@core/workspace-manager.ts";
 import { DiscordAdapter } from "@platforms/discord/discord-adapter.ts";
 import { MisskeyAdapter } from "@platforms/misskey/misskey-adapter.ts";
+import { parseReactMessageArgs } from "../../skills/react-message/scripts/react-message.ts";
 import type { PlatformEmoji } from "../../src/types/platform.ts";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -183,51 +184,60 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
     assertEquals(misskeyEmojis[0].useInText, ":wave:");
 
     await withEmojiAssembler((assembler) => {
-      // The REAL renderer the delivered prompt uses presents the reaction value in `<r>`.
-      const rendered = assembler.formatEmojiSection([...discordEmojis, ...misskeyEmojis]);
-      assertStringIncludes(
-        rendered,
-        `<e><t><:wave:${DISCORD_EMOJI_ID}></t><r>wave:${DISCORD_EMOJI_ID}</r></e>`,
-      );
-      assertStringIncludes(rendered, "<e><t>:wave:</t><r>:wave:</r></e>");
-      assertStringIncludes(
-        rendered,
-        `<e><t><a:wave_anim:${DISCORD_ANIMATED_EMOJI_ID}></t>` +
-          `<r>wave_anim:${DISCORD_ANIMATED_EMOJI_ID}</r></e>`,
-      );
+      const allEmojis = [...discordEmojis, ...misskeyEmojis];
+      const rendered = assembler.formatEmojiSection(allEmojis);
+      const renderedRows = allEmojis.map((emoji) => {
+        const row = rendered.split("\n").find((line) =>
+          line === emoji.useAsReaction || line.startsWith(`${emoji.useAsReaction} `)
+        );
+        assert(row !== undefined, `formatter omitted ${emoji.useAsReaction}`);
+        return row!;
+      });
 
       const doc = fs.readFileSync("skills/react-message/SKILL.md", "utf8");
-      // Every rendered `<r>` value, and only those, are the documented `--emoji` values.
-      assertStringIncludes(doc, `<r>wave:${DISCORD_EMOJI_ID}</r>`);
-      assertStringIncludes(doc, "<r>:wave:</r>");
-      assertStringIncludes(doc, `--emoji "wave:${DISCORD_EMOJI_ID}"`);
-      assertStringIncludes(doc, '--emoji ":wave:"');
-      // Embedded entry lines mirror both rendered entries verbatim.
-      assertStringIncludes(
-        doc,
-        `<e><t><:wave:${DISCORD_EMOJI_ID}></t><r>wave:${DISCORD_EMOJI_ID}</r></e>`,
+      const documentedRows: string[] = [];
+      const documentedValues: string[] = [];
+      for (const block of fencedBlocks(doc)) {
+        const rowLine = block.find((line) => line.trimStart().startsWith("# Emoji list entry:"));
+        if (!rowLine) continue;
+        const commandLine = block.find((line) => line.includes("--emoji"));
+        assert(commandLine !== undefined, `no --emoji command beside: ${rowLine}`);
+
+        const row = rowLine.slice(rowLine.indexOf(":") + 1).trim();
+        const match = commandLine!.match(/--emoji\s+"([^"]*)"/);
+        assert(match !== null, `no quoted --emoji argument in: ${commandLine}`);
+
+        // The command consumes the row's first value verbatim, annotations excluded.
+        assertEquals(match![1], row.split(/\s+/)[0]);
+        assertEquals(parseReactMessageArgs(["--emoji", match![1]]).emoji, match![1]);
+        documentedRows.push(row);
+        documentedValues.push(match![1]);
+      }
+
+      // Every documented custom row is a real rendered row, including `(animated)`.
+      assertEquals(new Set(documentedRows), new Set(renderedRows));
+      assertEquals(
+        new Set(documentedValues),
+        new Set(allEmojis.map((emoji) => emoji.useAsReaction)),
       );
-      assertStringIncludes(doc, "<e><t>:wave:</t><r>:wave:</r></e>");
-      // The animated claim is quoted from the same animated adapter fixture, so a
-      // wrong animated reaction value (e.g. one carrying the `a` flag) fails here.
-      assertStringIncludes(
-        doc,
-        `<e><t><a:wave_anim:${DISCORD_ANIMATED_EMOJI_ID}></t>` +
-          `<r>wave_anim:${DISCORD_ANIMATED_EMOJI_ID}</r></e>`,
+
+      // Unicode uses the character itself from its own command fence.
+      const unicodeBlock = fencedBlocks(doc).find((block) =>
+        block.some((line) => line.includes('--emoji "❤️"'))
       );
-      assertStringIncludes(doc, `--emoji "wave_anim:${DISCORD_ANIMATED_EMOJI_ID}"`);
-      // Platform-labeled: the Discord value is never presented as grouped with Misskey.
+      assert(unicodeBlock !== undefined);
+      const unicodeMatch = unicodeBlock!.join("\n").match(/--emoji\s+"([^"]*)"/);
+      assert(unicodeMatch !== null);
+      assertEquals(parseReactMessageArgs(["--emoji", unicodeMatch![1]]).emoji, "❤️");
+
+      // Platform labels and policy survive; prose wording is not frozen.
       for (const platform of ["Discord", "Misskey"]) {
         assertStringIncludes(doc, platform);
       }
       assertStringIncludes(doc, "Discord does not accept `:name:`");
-      // Exact-provided-value guidance, Unicode use, optional reaction and once-only rule survive.
-      assertStringIncludes(doc, "exact string this platform accepts");
       assertStringIncludes(doc, "useAsReaction");
-      assertStringIncludes(doc, '--emoji "❤️"');
       assertStringIncludes(doc, "Reaction is optional");
       assertStringIncludes(doc, "React only ONCE");
-      // A restricted emoji is never presented as usable via the recipe.
       assertStringIncludes(doc, "reaction restricted");
       assertStringIncludes(doc, "does not bypass those platform restrictions");
     });
@@ -236,16 +246,32 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
   }
 });
 
-/** The code lines of one Skill document: fenced content that is not a `#` comment. */
-function fencedCodeLines(text: string): string[] {
-  const lines: string[] = [];
-  let inFence = false;
+/** The fenced blocks of a document, keeping fence boundaries and row comments. */
+function fencedBlocks(text: string): string[][] {
+  const blocks: string[][] = [];
+  let current: string[] | null = null;
   for (const line of text.split("\n")) {
     if (line.trimStart().startsWith("```")) {
-      inFence = !inFence;
+      if (current) {
+        blocks.push(current);
+        current = null;
+      } else {
+        current = [];
+      }
       continue;
     }
-    if (inFence && !line.trimStart().startsWith("#")) lines.push(line);
+    if (current) current.push(line);
+  }
+  return blocks;
+}
+
+/** The code lines of one Skill document, optionally keeping `#` comment lines. */
+function fencedCodeLines(text: string, keepComments = false): string[] {
+  const lines: string[] = [];
+  for (const block of fencedBlocks(text)) {
+    for (const line of block) {
+      if (keepComments || !line.trimStart().startsWith("#")) lines.push(line);
+    }
   }
   return lines;
 }
