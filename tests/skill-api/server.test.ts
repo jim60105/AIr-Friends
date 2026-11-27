@@ -1,6 +1,12 @@
 // tests/skill-api/server.test.ts
 
-import { assert, assertEquals, assertExists, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertExists,
+  assertFalse,
+  assertStringIncludes,
+} from "@std/assert";
 import { SkillAPIServer } from "../../src/skill-api/server.ts";
 import { SessionRegistry } from "../../src/skill-api/session-registry.ts";
 import { SkillRegistry } from "../../src/skills/registry.ts";
@@ -2465,6 +2471,43 @@ function lintFrom(decide: (raw: string, call: number) => "ok" | "rejected"): Out
   };
 }
 
+function lintRejecting(result: Record<string, unknown> = {}): OutboundLint {
+  return {
+    readSource: (input) => Promise.resolve({ raw: input.text }),
+    run: () =>
+      Promise.resolve({
+        ok: false as const,
+        result: { ...REJECTED_RESULT, ...result },
+      }),
+  };
+}
+
+function lintUnavailable(): OutboundLint {
+  return {
+    readSource: () =>
+      Promise.resolve({
+        failure: {
+          success: false,
+          error: "checker unavailable",
+          code: "SKILL_OUTBOUND_LINT_UNAVAILABLE",
+        },
+      }),
+    run: () => Promise.resolve({ ok: true as const }),
+  };
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  label: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 2_000; attempt++) {
+    if (predicate()) return;
+    // Yield a macrotask so pending HTTP/skill work can run, without a real delay.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
 /**
  * A checker whose runs stay pending until the test resolves that exact payload
  * text, so overlapping requests settle in a chosen order without timers.
@@ -2592,6 +2635,255 @@ test("SkillAPIServer - a rejection settling first leaves a later success free to
     assertEquals(harness.sessionRegistry.hasReplySent(harness.sessionId), true);
     assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 1);
   } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: a successful reaction marks only the owning session", async () => {
+  const harness = await createEmailServerHarness({ platform: "discord", port: 3074 });
+  try {
+    const owner = harness.sessionRegistry.get(harness.sessionId)!;
+    const siblingId = harness.sessionRegistry.register({
+      platform: "discord",
+      channelId: owner.channelId,
+      userId: owner.userId,
+      isDm: owner.isDm,
+      workspace: owner.workspace,
+      platformAdapter: harness.adapter as unknown as PlatformAdapter,
+      agentWorkspacePath: harness.tempDir,
+      triggerEvent: owner.triggerEvent,
+    });
+
+    const response = await harness.post("react-message", { emoji: "👍" });
+    assertEquals(response.status, 200);
+    assertEquals(harness.adapter.reactions.length, 1);
+    assertEquals(harness.sessionRegistry.get(harness.sessionId)?.reactionSent, true);
+    assertFalse(harness.sessionRegistry.get(siblingId)?.reactionSent);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: rejection records evidence without delivery counters", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3075,
+    outboundLint: lintRejecting(),
+  });
+  try {
+    const response = await harness.post("send-reply", {
+      message: "draft",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    const body = await response.json() as { success: boolean; code?: string };
+    assertEquals(response.status, 400);
+    assertEquals(body.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    const session = harness.sessionRegistry.get(harness.sessionId)!;
+    assertEquals(session.outboundReplyLintRejected, true);
+    assertEquals(session.replySent, false);
+    assertEquals(session.outboundReplyDispatchStarted ?? false, false);
+    assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 0);
+    assertEquals(harness.adapter.replies.length, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: unavailable and unrelated skills do not arm", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3076,
+    outboundLint: lintUnavailable(),
+  });
+  try {
+    const unavailable = await harness.post("send-reply", {
+      message: "draft",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    const unavailableBody = await unavailable.json() as { code?: string };
+    assertEquals(unavailable.status, 400);
+    assertEquals(unavailableBody.code, "SKILL_OUTBOUND_LINT_UNAVAILABLE");
+    assertEquals(
+      harness.sessionRegistry.get(harness.sessionId)?.outboundReplyLintRejected ?? false,
+      false,
+    );
+
+    const reaction = await harness.post("react-message", { emoji: "👍" });
+    assertEquals(reaction.status, 200);
+    assertEquals(
+      harness.sessionRegistry.get(harness.sessionId)?.outboundReplyLintRejected ?? false,
+      false,
+    );
+    assertEquals(harness.adapter.replies.length, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: adapter failure and in-flight attempt are distinguishable", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3077,
+    outboundLint: lintFrom(() => "ok"),
+  });
+  try {
+    const gate = Promise.withResolvers<void>();
+    harness.adapter.sendReply = (channelId, _content, options) => {
+      harness.adapter.replies.push({ channelId, options });
+      return gate.promise.then(() => ({ success: false, error: "platform boom" }));
+    };
+
+    const pending = harness.post("send-reply", {
+      message: "draft",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    await waitForCondition(() => harness.adapter.replies.length === 1, "adapter attempt");
+    const inFlight = harness.sessionRegistry.get(harness.sessionId)!;
+    assertEquals(inFlight.outboundReplyDispatchStarted, true);
+    assertEquals(inFlight.outboundReplyLintRejected ?? false, false);
+    assertEquals(inFlight.replySent, false);
+
+    gate.resolve();
+    const response = await pending;
+    await response.json();
+    assertEquals(response.status, 400);
+    const failed = harness.sessionRegistry.get(harness.sessionId)!;
+    assertEquals(failed.outboundReplyLintRejected ?? false, false);
+    assertEquals(failed.replySent, false);
+    assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: fenced and second concurrent sends never reach the adapter", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3078,
+    outboundLint: lintFrom(() => "ok"),
+  });
+  try {
+    const session = harness.sessionRegistry.get(harness.sessionId)!;
+    session.outboundReplyCorrectionActive = true;
+    session.recoveryFenced = true;
+    const fenced = await harness.post("send-reply", {
+      message: "draft",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    const fencedBody = await fenced.json() as { error?: string };
+    assertEquals(fenced.status, 409);
+    assertStringIncludes(fencedBody.error ?? "", "crash recovery");
+    assertEquals(harness.adapter.replies.length, 0);
+
+    session.outboundReplyCorrectionActive = false;
+    session.recoveryFenced = false;
+    const gate = Promise.withResolvers<void>();
+    harness.adapter.sendReply = (channelId, _content, options) => {
+      harness.adapter.replies.push({ channelId, options });
+      return gate.promise.then(() => ({ success: true, messageId: "reply-1" }));
+    };
+    const first = harness.post("send-reply", {
+      message: "first",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    await waitForCondition(() => harness.adapter.replies.length === 1, "first dispatch");
+    session.outboundReplyCorrectionActive = true;
+    const second = await harness.post("send-reply", {
+      message: "second",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    });
+    const secondBody = await second.json() as { code?: string };
+    assertEquals(second.status, 400);
+    assertEquals(secondBody.code, "SKILL_REPLY_DISPATCH_BLOCKED");
+    assertEquals(harness.adapter.replies.length, 1);
+
+    gate.resolve();
+    const firstResponse = await first;
+    await firstResponse.json();
+    assertEquals(firstResponse.status, 200);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: text-only rejection does not arm the latch", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3079,
+    outboundLint: lintRejecting(),
+  });
+  try {
+    const response = await harness.post("send-reply", { message: "draft" });
+    const body = await response.json() as { success: boolean; code?: string };
+    assertEquals(response.status, 400);
+    assertEquals(body.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    const session = harness.sessionRegistry.get(harness.sessionId)!;
+    assertEquals(session.outboundReplyLintRejected ?? false, false);
+    assertEquals(session.outboundReplyCorrectionActive ?? false, false);
+    assertEquals(harness.adapter.replies.length, 0);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - outbound lint correction: receipts are visible while the audit write is stalled", async () => {
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3080,
+    outboundLint: lintFrom(() => "ok"),
+  });
+  const { SessionAuditWriter } = await import("../../src/core/audit-logger.ts");
+  const auditWriter = new SessionAuditWriter(
+    `${harness.tempDir}/audit`,
+    "discord",
+    "123",
+    harness.sessionId,
+    { enabled: true, retentionDays: 7, hashContent: false, includedPhases: [] },
+  );
+  const gate = Promise.withResolvers<void>();
+  let stalled = 0;
+  const originalWrite = auditWriter.write.bind(auditWriter);
+  auditWriter.write = async (phase, data, timestamp) => {
+    if (phase === "skill_call") {
+      stalled += 1;
+      await gate.promise;
+    }
+    return await originalWrite(phase, data, timestamp);
+  };
+  harness.sessionRegistry.setAuditWriter(harness.sessionId, auditWriter);
+
+  const pending: Promise<Response>[] = [];
+  try {
+    pending.push(harness.post("send-reply", {
+      message: "draft",
+      messageFilePath: `${harness.tempDir}/tmp/${harness.sessionId}/reply.md`,
+    }));
+    await waitForCondition(() => stalled === 1, "reply audit write");
+    const afterReply = harness.sessionRegistry.get(harness.sessionId)!;
+    assertEquals(afterReply.replySent, true);
+    assertEquals(afterReply.reactionSent, false);
+
+    pending.push(harness.post("react-message", { emoji: "👍" }));
+    await waitForCondition(() => stalled === 2, "reaction audit write");
+    assertEquals(harness.sessionRegistry.get(harness.sessionId)?.reactionSent, true);
+
+    await fsp.writeFile(`${harness.tempDir}/full.txt`, "full");
+    pending.push(harness.post("send-file", { filePaths: ["full.txt"] }));
+    await waitForCondition(() => stalled === 3, "full file audit write");
+    assertEquals(harness.sessionRegistry.get(harness.sessionId)?.fileSent, true);
+
+    harness.sessionRegistry.get(harness.sessionId)!.fileSent = false;
+    harness.sessionRegistry.decrementFileSendCount(harness.sessionId);
+    harness.adapter.fileResult = { success: false, messageIds: ["file-partial"], error: "partial" };
+    await fsp.writeFile(`${harness.tempDir}/partial.txt`, "partial");
+    pending.push(harness.post("send-file", { filePaths: ["partial.txt"] }));
+    await waitForCondition(() => stalled === 4, "partial file audit write");
+    assertEquals(harness.sessionRegistry.get(harness.sessionId)?.fileSent, true);
+
+    gate.resolve();
+    await Promise.all(pending);
+  } finally {
+    gate.resolve();
     await harness.dispose();
   }
 });
@@ -3804,6 +4096,7 @@ interface CapturingAdapter {
   platform: "email" | "discord";
   replies: { channelId: string; options?: Record<string, unknown> }[];
   files: { channelId: string; options?: Record<string, unknown> }[];
+  reactions: { channelId: string; messageId: string; emoji: string }[];
   replyResult: ReplyResult;
   fileResult: SendFileResult;
   sendReply: (
@@ -3816,6 +4109,11 @@ interface CapturingAdapter {
     _files: unknown,
     options?: Record<string, unknown>,
   ) => Promise<SendFileResult>;
+  addReaction: (
+    channelId: string,
+    messageId: string,
+    emoji: string,
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 function capturingAdapter(
@@ -3826,6 +4124,7 @@ function capturingAdapter(
     platform,
     replies: [],
     files: [],
+    reactions: [],
     replyResult: { success: true, messageId: "reply-1" },
     fileResult: { success: true, messageId: "file-1" },
     sendReply: (channelId, _content, options) => {
@@ -3835,6 +4134,10 @@ function capturingAdapter(
     sendFile: (channelId, _files, options) => {
       adapter.files.push({ channelId, options });
       return Promise.resolve(adapter.fileResult);
+    },
+    addReaction: (channelId, messageId, emoji) => {
+      adapter.reactions.push({ channelId, messageId, emoji });
+      return Promise.resolve({ success: true });
     },
   };
   if (overrides.reply) adapter.replyResult = { ...adapter.replyResult, ...overrides.reply };
@@ -3881,7 +4184,7 @@ async function createEmailServerHarness(
       maxFilesPerInvocation: 10,
       maxTotalSizeMb: 50,
       maxFileSizeMb: 25,
-      allowedExtensions: ["txt"],
+      allowedExtensions: [".txt"],
     } as never,
     undefined,
     options.mailService === undefined ? undefined : { mailService: options.mailService },

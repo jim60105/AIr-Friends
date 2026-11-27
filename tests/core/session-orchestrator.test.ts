@@ -315,7 +315,7 @@ test("SessionOrchestrator - a mounted classified template without the root never
 test("SessionOrchestrator - a rootless mounted summary template never reaches connector.prompt", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry, config } =
+    const { orchestrator, workspaceManager, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
     // Point the session prompt dir at the temp fixtures so the mounted
     // rootless summary template is the one that renders.
@@ -336,9 +336,8 @@ test("SessionOrchestrator - a rootless mounted summary template never reaches co
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `${workspaceManager.getWorkspaceKeyFromEvent(event)}:${event.channelId}`;
-          (replyHandler as unknown as ReplySentMapView).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -393,12 +392,11 @@ test("workspace temporary-use ownership precedes registration: a peer completion
       repoPath: tempDir,
       workspacesDir: "workspaces",
     });
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir, { workspaceManager: gated });
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const tmpPath = workspaceManager.getWorkspaceTmpPath(
       workspaceManager.getWorkspaceKeyFromEvent(event),
     );
@@ -406,8 +404,7 @@ test("workspace temporary-use ownership precedes registration: a peer completion
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
         const key = `${workspaceManager.getWorkspaceKeyFromEvent(event)}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -440,7 +437,7 @@ test("workspace temporary-use ownership protects a live producer whose Skill API
       repoPath: tempDir,
       workspacesDir: "workspaces",
     });
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(
         tempDir,
         { workspaceManager: gated },
@@ -449,13 +446,10 @@ test("workspace temporary-use ownership protects a live producer whose Skill API
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
-    const replyHandler = skillRegistry.getReplyHandler() as unknown as {
-      replySentMap: Map<string, boolean>;
-    };
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        replyHandler.replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -578,11 +572,10 @@ test("workspace cleanup waits for a per-spawn background tool child before recla
   // A holder (not a `let`): the process is assigned inside the connector hook.
   const wrapper: { child: ChildProcess | null } = { child: null };
   try {
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
     const staged = join(tmpPath, "owner-session", "staged-payload.json");
@@ -605,8 +598,7 @@ test("workspace cleanup waits for a per-spawn background tool child before recla
       };
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -641,11 +633,10 @@ test("workspace cleanup waits for a per-spawn background tool child before recla
 test("workspace cleanup retains staged files when per-spawn teardown is uncertain", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
     const staged = join(tmpPath, "owner-session", "staged-payload.json");
@@ -661,8 +652,7 @@ test("workspace cleanup retains staged files when per-spawn teardown is uncertai
       };
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -685,11 +675,10 @@ test("workspace cleanup retains staged files when a re-spawn superseded the drai
   const tempDir = await makeTempDir();
   const wrapper: { child: ChildProcess | null } = { child: null };
   try {
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
     const staged = join(tmpPath, "owner-session", "staged-payload.json");
@@ -706,8 +695,7 @@ test("workspace cleanup retains staged files when a re-spawn superseded the drai
       };
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -738,11 +726,10 @@ test("workspace cleanup retains staged files when a re-spawn superseded the drai
 test("workspace cleanup never visits another workspace's active temporary data", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const ownTmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
     // Dashboard chat owns its separate workspace without orchestrator ownership.
@@ -758,8 +745,7 @@ test("workspace cleanup never visits another workspace's active temporary data",
       };
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -779,11 +765,10 @@ test("workspace cleanup never visits another workspace's active temporary data",
 test("workspace cleanup failure never replaces the computed session response", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
 
@@ -795,8 +780,7 @@ test("workspace cleanup failure never replaces the computed session response", a
       };
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = () => {
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+        markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
       };
     });
 
@@ -1010,9 +994,9 @@ test("SessionOrchestrator - reply state is accessible via skill registry", async
     });
     const memoryStore = new MemoryStore(workspaceManager, {});
     const skillRegistry = new SkillRegistry(memoryStore);
+    const replyHandler = skillRegistry.getReplyHandler();
 
     // Verify reply handler is accessible and supports clear/check operations
-    const replyHandler = skillRegistry.getReplyHandler();
     assertExists(replyHandler);
 
     // Verify initial state
@@ -1436,12 +1420,11 @@ test("SessionOrchestrator - email spontaneous post uses target user workspace an
 test("SessionOrchestrator - retry sends reply on first retry attempt", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       // First prompt: end_turn without reply -> triggers retry
@@ -1455,8 +1438,7 @@ test("SessionOrchestrator - retry sends reply on first retry attempt", async () 
         if (callCount === 2) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -1475,12 +1457,11 @@ test("SessionOrchestrator - retry sends reply on first retry attempt", async () 
 test("SessionOrchestrator - retry prompt includes recorded permission rejections (surviving the prompt() boundary)", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       // The first turn ends without a reply -> retry fires. The client's rejection
@@ -1504,8 +1485,7 @@ test("SessionOrchestrator - retry prompt includes recorded permission rejections
         if (callCount === 2) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -1532,12 +1512,11 @@ test("SessionOrchestrator - retry prompt includes recorded permission rejections
 test("SessionOrchestrator - does not retry when reaction was sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const reactionHandler = skillRegistry.getReactionHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -1548,8 +1527,7 @@ test("SessionOrchestrator - does not retry when reaction was sent", async () => 
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (reactionHandler as any).reactionSentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "reactionSent");
         }
       };
     });
@@ -1571,13 +1549,11 @@ test("SessionOrchestrator - does not retry when reaction was sent", async () => 
 test("SessionOrchestrator - does not retry when both reaction and reply were sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
-    const reactionHandler = skillRegistry.getReactionHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -1587,10 +1563,8 @@ test("SessionOrchestrator - does not retry when both reaction and reply were sen
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (reactionHandler as any).reactionSentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
+          markSessionReceipt(sessionRegistry, key, "reactionSent");
         }
       };
     });
@@ -1641,12 +1615,11 @@ test("SessionOrchestrator - retry stops on non-end_turn stop reason", async () =
 test("SessionOrchestrator - no retry when initial prompt has reply sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -1657,8 +1630,7 @@ test("SessionOrchestrator - no retry when initial prompt has reply sent", async 
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -1746,6 +1718,35 @@ test("SessionOrchestrator - retry exhausts max retries without reply", async () 
 });
 
 // --- Send-file response accounting tests ---
+
+/**
+ * Simulate a confirmed delivery receipt. Orchestration reads the captured
+ * ActiveSession, so the test marks that object rather than a channel ledger.
+ */
+function markSessionReceipt(
+  sessionRegistry: SessionRegistry,
+  key: string,
+  receipt: "replySent" | "reactionSent" | "fileSent",
+): void {
+  const session = sessionRegistry.getAll().find(
+    (candidate) => `${candidate.workspace.key}:${candidate.channelId}` === key,
+  );
+  if (!session) throw new Error(`No active session for handler key ${key}`);
+  if (receipt === "fileSent") sessionRegistry.markFileSent(session.id);
+  else if (receipt === "replySent") sessionRegistry.markReplySent(session.id);
+  else session.reactionSent = true;
+}
+
+/**
+ * Spontaneous sessions intentionally keep the channel-scoped reply ledger
+ * (Design 2 leaves their retry loop unchanged), so those fixtures write it.
+ */
+function markChannelReplySent(skillRegistry: SkillRegistry, key: string): void {
+  const replyHandler = skillRegistry.getReplyHandler() as unknown as {
+    replySentMap: Map<string, boolean>;
+  };
+  replyHandler.replySentMap.set(key, true);
+}
 
 /** Simulate the agent delivering a file: mark the active session's fileSent. */
 function markFileSentForWorkspace(
@@ -1956,10 +1957,8 @@ test("SessionOrchestrator - processSpontaneousPost sends reply successfully", as
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/bot_id:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markChannelReplySent(skillRegistry, key);
         }
       };
     });
@@ -2028,10 +2027,8 @@ test("SessionOrchestrator - processSpontaneousPost retries on no reply", async (
       connector.onPrompt = (callCount) => {
         // Simulate reply on retry (2nd prompt)
         if (callCount === 2) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/bot_id:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markChannelReplySent(skillRegistry, key);
         }
       };
     });
@@ -2159,10 +2156,8 @@ test("SessionOrchestrator - processSpontaneousPost with skillApi disabled", asyn
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/bot_id:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markChannelReplySent(skillRegistry, key);
         }
       };
     });
@@ -2203,10 +2198,8 @@ test("SessionOrchestrator - buildSpontaneousPrompt uses Vento template", async (
         return originalPrompt(sessionId, text);
       };
       connector.onPrompt = () => {
-        const replyHandler = skillRegistry.getReplyHandler();
         const key = `discord/bot_id:99988877766655544`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markChannelReplySent(skillRegistry, key);
       };
     });
 
@@ -3686,7 +3679,7 @@ test("SessionOrchestrator - GIF conversion failure falls back to string prompt",
 test("SessionOrchestrator - processMessage uses model from routing rule when whitelist matches", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     // Configure model routing
@@ -3706,10 +3699,8 @@ test("SessionOrchestrator - processMessage uses model from routing rule when whi
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/u1:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -3728,7 +3719,7 @@ test("SessionOrchestrator - processMessage uses model from routing rule when whi
 test("SessionOrchestrator - processMessage uses default model when routing is disabled", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     // Routing disabled
@@ -3748,10 +3739,8 @@ test("SessionOrchestrator - processMessage uses default model when routing is di
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/u1:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -3770,7 +3759,7 @@ test("SessionOrchestrator - processMessage uses default model when routing is di
 test("SessionOrchestrator - processSpontaneousPost uses model from sessionType routing rule", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     config.agent.modelRouting = {
@@ -3788,10 +3777,8 @@ test("SessionOrchestrator - processSpontaneousPost uses model from sessionType r
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/bot_id:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -3815,7 +3802,7 @@ test("SessionOrchestrator - processSpontaneousPost uses model from sessionType r
 test("SessionOrchestrator - passes mcpServers from config to createSession", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, workspaceManager } =
       await createTestableOrchestrator(tempDir);
 
     // Configure mcpServers
@@ -3827,7 +3814,6 @@ test("SessionOrchestrator - passes mcpServers from config to createSession", asy
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -3836,8 +3822,7 @@ test("SessionOrchestrator - passes mcpServers from config to createSession", asy
       connector.onPrompt = () => {
         const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
         const key = `${workspace}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -3855,12 +3840,11 @@ test("SessionOrchestrator - passes mcpServers from config to createSession", asy
 test("SessionOrchestrator - passes empty mcpServers when not configured", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, workspaceManager } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -3869,8 +3853,7 @@ test("SessionOrchestrator - passes empty mcpServers when not configured", async 
       connector.onPrompt = () => {
         const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
         const key = `${workspace}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -3888,12 +3871,11 @@ test("SessionOrchestrator - passes empty mcpServers when not configured", async 
 test("SessionOrchestrator - sends typing indicator when platform supports it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, workspaceManager } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new TypingEnabledMockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -3902,8 +3884,7 @@ test("SessionOrchestrator - sends typing indicator when platform supports it", a
       connector.onPrompt = () => {
         const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
         const key = `${workspace}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -3924,12 +3905,11 @@ test("SessionOrchestrator - sends typing indicator when platform supports it", a
 test("SessionOrchestrator - does not send typing when platform does not support it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, workspaceManager } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [
@@ -3938,8 +3918,7 @@ test("SessionOrchestrator - does not send typing when platform does not support 
       connector.onPrompt = () => {
         const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
         const key = `${workspace}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -3984,7 +3963,7 @@ test("SessionOrchestrator - typing interval is cleared on session error", async 
 test("SessionOrchestrator - setSessionMode called with opencode + YOLO", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry, config } =
+    const { orchestrator, workspaceManager, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     // Switch to opencode agent with YOLO enabled
@@ -3994,7 +3973,6 @@ test("SessionOrchestrator - setSessionMode called with opencode + YOLO", async f
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
@@ -4002,8 +3980,7 @@ test("SessionOrchestrator - setSessionMode called with opencode + YOLO", async f
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4022,7 +3999,7 @@ test("SessionOrchestrator - setSessionMode called with opencode + YOLO", async f
 test("SessionOrchestrator - setSessionMode NOT called with opencode + non-YOLO", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry, config } =
+    const { orchestrator, workspaceManager, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     // Switch to opencode agent without YOLO
@@ -4030,7 +4007,6 @@ test("SessionOrchestrator - setSessionMode NOT called with opencode + non-YOLO",
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     orchestrator.setConnectorSetup((connector) => {
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
@@ -4038,8 +4014,7 @@ test("SessionOrchestrator - setSessionMode NOT called with opencode + non-YOLO",
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4057,12 +4032,11 @@ test("SessionOrchestrator - setSessionMode NOT called with opencode + non-YOLO",
 test("SessionOrchestrator - sets terminate callback that disconnects connector", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     // Track setTerminateCallback calls
     let terminateCallbackSessionId: string | null = null;
@@ -4085,8 +4059,7 @@ test("SessionOrchestrator - sets terminate callback that disconnects connector",
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4115,12 +4088,11 @@ test("SessionOrchestrator - sets terminate callback that disconnects connector",
 test("SessionOrchestrator - processMessage success removes disposable tmp entries and preserves tmp root + engine state", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const workspacePath = workspaceManager.getWorkspacePath(workspaceKey);
     const tmpPath = `${workspacePath}/tmp`;
@@ -4146,8 +4118,7 @@ test("SessionOrchestrator - processMessage success removes disposable tmp entrie
       connector.onPrompt = () => {
         observedSessionIds.push(connector.options.agentConfig.env?.["SESSION_ID"] ?? "");
         const key = `${workspaceKey}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -4239,12 +4210,11 @@ test("SessionOrchestrator - processMessage dry run cleans tmp without creating c
 test("SessionOrchestrator - processMessage keeps tmp when another session is active for the workspace", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
     const workspace = await workspaceManager.getOrCreateWorkspace(event);
     const tmpSentinel = `${workspace.tmpPath}/peer-protected.txt`;
     let observedSessionId: string | null = null;
@@ -4269,8 +4239,7 @@ test("SessionOrchestrator - processMessage keeps tmp when another session is act
       connector.onPrompt = () => {
         observedSessionId = connector.options.agentConfig.env?.["SESSION_ID"] ?? "";
         const key = `${workspace.key}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       };
     });
 
@@ -4527,7 +4496,7 @@ test("cleanupWorkspaceTmp - retains the affected entry and continues on non-NotF
 test("SessionOrchestrator - applies routing-rule reasoning effort after model setting", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "low";
@@ -4549,10 +4518,8 @@ test("SessionOrchestrator - applies routing-rule reasoning effort after model se
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/u1:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4572,7 +4539,7 @@ test("SessionOrchestrator - applies routing-rule reasoning effort after model se
 test("SessionOrchestrator - applies global reasoning effort when no rule matches", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "medium";
@@ -4585,10 +4552,8 @@ test("SessionOrchestrator - applies global reasoning effort when no rule matches
       connector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/u1:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4612,7 +4577,7 @@ test("SessionOrchestrator - applies global reasoning effort when no rule matches
 test("SessionOrchestrator - reapplies reasoning effort across conversation-summary swap", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, sessionRegistry, config } =
+    const { orchestrator, sessionRegistry, config } =
       await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "high";
@@ -4633,10 +4598,8 @@ test("SessionOrchestrator - reapplies reasoning effort across conversation-summa
       ];
       connector.onPrompt = (callCount) => {
         if (callCount === 1) {
-          const replyHandler = skillRegistry.getReplyHandler();
           const key = `discord/u1:99988877766655544`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4699,12 +4662,11 @@ test("SessionOrchestrator - processMessage cleans up when connector.connect() re
 test("SessionOrchestrator - setupSession pre-creates session payload staging dir; ACP writeTextFile lands in it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir);
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     // Assert mid-session (the connector is created right after setupSession, and
     // the session-scoped staging dir is only removed at session end): the
@@ -4731,8 +4693,7 @@ test("SessionOrchestrator - setupSession pre-creates session payload staging dir
         if (callCount === 1) {
           const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
           const key = `${workspace}:${event.channelId}`;
-          // oxlint-disable-next-line typescript/no-explicit-any
-          (replyHandler as any).replySentMap.set(key, true);
+          markSessionReceipt(sessionRegistry, key, "replySent");
         }
       };
     });
@@ -4767,14 +4728,11 @@ test("SessionOrchestrator - a pooled session stays owned with its staged files p
         return { acpSessionId: "ses_fake", cancelledByDeadline: false };
       },
     } as unknown as AgentProcessPool;
-    const { orchestrator, workspaceManager, sessionRegistry, skillRegistry } =
+    const { orchestrator, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir, { processPool: blockingPool });
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler() as unknown as {
-      replySentMap: Map<string, boolean>;
-    };
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
     const tmpPath = workspaceManager.getWorkspaceTmpPath(workspaceKey);
     const staged = join(tmpPath, "owner-session", "staged.json");
@@ -4785,7 +4743,7 @@ test("SessionOrchestrator - a pooled session stays owned with its staged files p
     };
     fakeConnector.promptResponses = [{ stopReason: "end_turn" } as PromptResponse];
     fakeConnector.onPrompt = () => {
-      replyHandler.replySentMap.set(`${workspaceKey}:${event.channelId}`, true);
+      markSessionReceipt(sessionRegistry, `${workspaceKey}:${event.channelId}`, "replySent");
     };
 
     const pending = orchestrator.processMessage(event, platformAdapter);
@@ -4914,7 +4872,7 @@ test("SessionOrchestrator - pooled processMessage resolves with success:true and
   const tempDir = await makeTempDir();
   try {
     const fakeConnector = new MockAgentConnector({} as unknown as AgentConnectorOptions);
-    const { orchestrator, skillRegistry, workspaceManager, sessionRegistry, config } =
+    const { orchestrator, workspaceManager, sessionRegistry, config } =
       await createTestableOrchestrator(
         tempDir,
         { processPool: createStubProcessPool(fakeConnector) },
@@ -4923,7 +4881,6 @@ test("SessionOrchestrator - pooled processMessage resolves with success:true and
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
-    const replyHandler = skillRegistry.getReplyHandler();
 
     // Simulate the agent replying during the pooled runner turn so the
     // post-lease state resolves success:true (metrics must record success:true).
@@ -4931,8 +4888,7 @@ test("SessionOrchestrator - pooled processMessage resolves with success:true and
       if (callCount === 1) {
         const workspace = workspaceManager.getWorkspaceKeyFromEvent(event);
         const key = `${workspace}:${event.channelId}`;
-        // oxlint-disable-next-line typescript/no-explicit-any
-        (replyHandler as any).replySentMap.set(key, true);
+        markSessionReceipt(sessionRegistry, key, "replySent");
       }
     };
 
@@ -5156,6 +5112,7 @@ test("SessionOrchestrator - metrics-recording failure cannot replace the pooled 
     assertEquals(response, {
       success: false,
       replySent: false,
+      reactionSent: false,
       fileSent: false,
       error: "Agent did not generate a reply",
     });
@@ -5321,11 +5278,6 @@ class HistoryMockPlatformAdapter extends MockPlatformAdapter {
   }
 }
 
-/** The reply handler's private once-per-interaction map, written by the tests. */
-interface ReplySentMapView {
-  replySentMap: Map<string, boolean>;
-}
-
 /** A loopback image server that counts one hit per requested path. */
 function startCountingImageServer(): {
   server: Server<undefined>;
@@ -5370,12 +5322,8 @@ test("SessionOrchestrator - a spontaneous prompt projects the quoted source into
         return originalPrompt(sessionId, text);
       };
       connector.onPrompt = () => {
-        const replyHandler = skillRegistry.getReplyHandler();
         // The map is private; this view is the only shape the tests write.
-        (replyHandler as unknown as ReplySentMapView).replySentMap.set(
-          "discord/bot_id:99988877766655544",
-          true,
-        );
+        markChannelReplySent(skillRegistry, "discord/bot_id:99988877766655544");
       };
     });
 
@@ -5466,11 +5414,7 @@ test("SessionOrchestrator - a spontaneous prompt without quotes keeps its speake
         return originalPrompt(sessionId, text);
       };
       connector.onPrompt = () => {
-        const replyHandler = skillRegistry.getReplyHandler();
-        (replyHandler as unknown as ReplySentMapView).replySentMap.set(
-          "discord/bot_id:99988877766655544",
-          true,
-        );
+        markChannelReplySent(skillRegistry, "discord/bot_id:99988877766655544");
       };
     });
 
@@ -5526,8 +5470,7 @@ async function runTriggeredPromptTurn(
     connector.onPrompt = () => {
       // The first turn lands the reply, so no retry turn runs.
       const key = `${workspaceManager.getWorkspaceKeyFromEvent(event)}:${event.channelId}`;
-      const replyHandler = skillRegistry.getReplyHandler();
-      (replyHandler as unknown as ReplySentMapView).replySentMap.set(key, true);
+      markSessionReceipt(sessionRegistry, key, "replySent");
     };
     connector.prompt = async (_sessionId: string, text: string | unknown[]) => {
       promptArg ??= text;
@@ -5798,14 +5741,12 @@ function enableAudit(config: Config): void {
   };
 }
 
-function markReplySent(skillRegistry: SkillRegistry, workspaceKey: string, channelId: string) {
-  const replyHandler = skillRegistry.getReplyHandler();
-  // Test-only reach into the reply handler's sent-map (the same seam the
-  // existing pooled tests use), typed narrowly instead of `any`.
-  const sentMap = (replyHandler as unknown as {
-    replySentMap: Map<string, boolean>;
-  }).replySentMap;
-  sentMap.set(`${workspaceKey}:${channelId}`, true);
+function markReplySent(
+  sessionRegistry: SessionRegistry,
+  workspaceKey: string,
+  channelId: string,
+): void {
+  markSessionReceipt(sessionRegistry, `${workspaceKey}:${channelId}`, "replySent");
 }
 
 test("SessionOrchestrator - pooled recovery passes the session's OWN context (ownership + gate + reasoning + cwd + MCP servers)", async function () {
@@ -5973,7 +5914,7 @@ test("SessionOrchestrator - recovery abort isolation: sibling session on the sam
     // mirroring one pooled process: the first turn aborts on an ownership
     // violation, the sibling turn must be unaffected.
     const fakeConnector = new MockAgentConnector({} as unknown as AgentConnectorOptions);
-    const { orchestrator, sessionRegistry, config, skillRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, config, workspaceManager } =
       await createTestableOrchestrator(
         tempDir,
         { processPool: createStubProcessPool(fakeConnector) },
@@ -6010,7 +5951,7 @@ test("SessionOrchestrator - recovery abort isolation: sibling session on the sam
         return Promise.reject(new Error("ACP connection dead"));
       }
       if (fakeConnector.promptCallCount === 2) {
-        markReplySent(skillRegistry, workspace2, event2.channelId);
+        markReplySent(sessionRegistry, workspace2, event2.channelId);
       }
       return Promise.resolve({ stopReason: "end_turn" } as PromptResponse);
     };
@@ -6156,7 +6097,7 @@ interface RecoveryAbortReasonMapView {
 test("SessionOrchestrator - per-spawn self-research initial and corrective retry carry the IDENTICAL recorded recovery context", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config, skillRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, config, workspaceManager } =
       await createTestableOrchestrator(tempDir);
     // OMP per-spawn: only the session's own gate context is carried (OMP
     // recovery reads no ownership record), and the corrective retry must
@@ -6184,7 +6125,7 @@ test("SessionOrchestrator - per-spawn self-research initial and corrective retry
           writeResearchNote(tempDir, "notes/final.md", "# Final");
           writeResearchNote(tempDir, "notes/_index.md", "- final");
           markReplySent(
-            skillRegistry,
+            sessionRegistry,
             workspaceManager.getWorkspaceKeyFromEvent({ ...event, userId: "self-research" }),
             "internal",
           );
@@ -6316,7 +6257,7 @@ for (
 test("SessionOrchestrator - a failing conversation-summary prompt never triggers a reconnect", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config, skillRegistry, workspaceManager } =
+    const { orchestrator, sessionRegistry, config, workspaceManager } =
       await createTestableOrchestrator(tempDir);
     config.agent.systemPromptPath = `${tempDir}/prompts/system_reply.md`;
     config.conversationSummary = { enabled: true };
@@ -6330,7 +6271,7 @@ test("SessionOrchestrator - a failing conversation-summary prompt never triggers
           return Promise.reject(new Error("ACP connection dead"));
         }
         markReplySent(
-          skillRegistry,
+          sessionRegistry,
           workspaceManager.getWorkspaceKeyFromEvent(event),
           event.channelId,
         );
@@ -6555,7 +6496,7 @@ test("SessionOrchestrator - the pooled prompt path also builds trigger images fr
     const triggerAttachment = localEmailAttachment(triggerMessage);
 
     const fakeConnector = new MockAgentConnector({} as unknown as AgentConnectorOptions);
-    const { orchestrator, config, skillRegistry, workspaceManager, sessionRegistry } =
+    const { orchestrator, config, workspaceManager, sessionRegistry } =
       await createTestableOrchestrator(tempDir, {
         processPool: createStubProcessPool(fakeConnector),
       });
@@ -6568,7 +6509,7 @@ test("SessionOrchestrator - the pooled prompt path also builds trigger images fr
     fakeConnector.supportsImageContent = () => true;
     fakeConnector.onPrompt = () => {
       markReplySent(
-        skillRegistry,
+        sessionRegistry,
         workspaceManager.getWorkspaceKeyFromEvent(event),
         event.channelId,
       );
