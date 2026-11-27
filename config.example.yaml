@@ -457,8 +457,10 @@ skills:
     maxFilesPerInvocation: 10   # Max files per send-file invocation (default: 10, Discord attachment cap); override with env SKILL_SEND_FILE_MAX_FILES_PER_INVOCATION
     maxTotalSizeMb: 50          # Max aggregate file size per invocation in MB (default: 50); override with env SKILL_SEND_FILE_MAX_TOTAL_SIZE_MB
 
-  # Outbound message lint (YAML only — there is no environment variable and no
-  # Helm value). Ordered absolute checker paths; omit the section to disable.
+  # Outbound message lint. Equivalent to the JSON array environment variable
+  # AGENT_OUTBOUND_LINT_CHECKS and the Helm value outboundLintChecks; an
+  # environment override wins over this file. Ordered absolute checker paths;
+  # omit the section to disable only when no environment override is set.
   # Checks run before send-reply, edit-reply and send-file captions are
   # delivered on Discord and Misskey. `.py` checks receive `--check <path>`;
   # every other extension receives `<path>`.

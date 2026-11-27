@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Optional outbound message linting. Operators list absolute checker paths in the YAML-only `skills.outboundLint.checks` setting, and every check runs concurrently on the agent's staged payload file before `send-reply`, `edit-reply` or a `send-file` caption is delivered on Discord and Misskey. Checks run without a shell, with an empty environment and one 5 s deadline. A rejection returns `SKILL_OUTBOUND_LINT_REJECTED` with bounded diagnostics, an execution failure returns `SKILL_OUTBOUND_LINT_UNAVAILABLE`, and an unusable staged path returns `SKILL_OUTBOUND_PAYLOAD_INVALID`. The three covered skill scripts keep the payload file after a failed response so the agent can revise it in the same turn.
+- Optional outbound message linting. Operators list absolute checker paths in `skills.outboundLint.checks`, the `AGENT_OUTBOUND_LINT_CHECKS` JSON-array environment variable, or the Helm value `outboundLintChecks` (the environment or chart value wins over YAML). Every check runs concurrently on the agent's staged payload file before `send-reply`, `edit-reply` or a `send-file` caption is delivered on Discord and Misskey. Checks run without a shell, with an empty environment and one 5 s deadline. A rejection returns `SKILL_OUTBOUND_LINT_REJECTED` with bounded diagnostics, an execution failure returns `SKILL_OUTBOUND_LINT_UNAVAILABLE`, and an unusable staged path returns `SKILL_OUTBOUND_PAYLOAD_INVALID`. The three covered skill scripts keep the payload file after a failed response so the agent can revise it in the same turn.
 
 ## [0.38.0] - 2026-11-14
 

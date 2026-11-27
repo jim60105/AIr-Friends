@@ -985,8 +985,10 @@ export interface SkillsConfig {
 /**
  * Outbound message lint configuration.
  *
- * YAML-only: there is no environment variable and no Helm value for this
- * setting. Omitting the section (or its `checks` key) disables linting.
+ * The ordered checks list comes from YAML or from the JSON-array environment
+ * variable `AGENT_OUTBOUND_LINT_CHECKS`; the environment override wins.
+ * Omitting the section (or its `checks` key) disables linting when no override
+ * is set.
  */
 export interface OutboundLintConfig {
   /** Ordered absolute checker paths. Omitted disables outbound linting. */
