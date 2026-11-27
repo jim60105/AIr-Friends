@@ -979,6 +979,18 @@ export interface Config {
  */
 export interface SkillsConfig {
   sendFile?: SendFileSkillConfig;
+  outboundLint?: OutboundLintConfig;
+}
+
+/**
+ * Outbound message lint configuration.
+ *
+ * YAML-only: there is no environment variable and no Helm value for this
+ * setting. Omitting the section (or its `checks` key) disables linting.
+ */
+export interface OutboundLintConfig {
+  /** Ordered absolute checker paths. Omitted disables outbound linting. */
+  checks?: string[];
 }
 
 /**

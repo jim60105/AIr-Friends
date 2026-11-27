@@ -126,3 +126,13 @@ The caption is OPTIONAL. When present, it MUST NOT appear on the command line �
 ## Error Codes
 
 If the script fails, read the JSON error on stderr. It contains the fix. Common codes: `SKILL_SINGLE_FILE_FLAG` (you used the removed singular `--file-path` flag — use repeatable `--file-paths`), `SKILL_LEGACY_FLAG` (you used the removed `--caption` flag — stage the text in `<absolute staging directory rendered in your system prompt>/caption.md` and use `--caption-file`), `SKILL_PAYLOAD_OUT_OF_BOUNDS` (payload path outside `<absolute staging directory rendered in your system prompt>/`), `SKILL_PAYLOAD_NOT_FOUND` (payload file not written yet — write it first with the edit/write tool).
+
+## Outbound Message Checks
+
+On Discord and Misskey the deployment may run configured text checkers once on your staged `caption.md` before any attachment byte is read or sent. A failure is a pre-delivery failure: no file was uploaded and the one-send slot is untouched.
+
+- `SKILL_OUTBOUND_LINT_REJECTED`: revise the SAME staged `caption.md` in the same turn, then invoke the skill again. The result may carry `data.exitCode`, `data.truncated` and a bounded `data.diagnostic`.
+- `SKILL_OUTBOUND_LINT_UNAVAILABLE`: the checker could not run. Report the unavailable or misconfigured checker instead of rewriting the caption blindly.
+- `SKILL_OUTBOUND_PAYLOAD_INVALID`: fix the caption path as the error instructs, then invoke the skill again.
+
+The partial-delivery and uncertain-delivery rules above still apply.

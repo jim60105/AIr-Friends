@@ -55,7 +55,14 @@
 | `metrics.path` | `METRICS_PATH` | `"/metrics"` | 度量指標端點路徑 |
 | `health.port` | `HEALTH_PORT` | `8080` | 健康檢查 HTTP 連接埠 |
 | `logging.level` | `LOG_LEVEL` | `"INFO"` | 系統日誌等級 (`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`) |
+| `skills.outboundLint.checks` | 無 | 未設定（停用） | 出站訊息檢查器的絕對路徑有序清單，僅能由 YAML 設定 |
 
 電子郵件平台的完整欄位與環境變數對照（`platforms.email.*` 與 `EMAIL_*`）請參閱 [電子郵件平台部署與維運](../admin/email-platform.md)。
 
 其餘環境變數（沙盒、Shared Process、GELF、Send-file 等）請參閱 `src/utils/env.ts` 的 `ENV_MAPPINGS`，該表是環境變數對應的單一來源。
+
+## 出站訊息檢查
+
+`skills.outboundLint.checks` 只在 YAML 設定，沒有環境變數與 Helm 值。省略整個區段或 `checks` 鍵即停用。清單順序同時決定回報的結束碼與診斷區塊順序，所有檢查器仍並行執行。
+
+檢查器以空環境、無 shell 的方式啟動。路徑結尾為 `.py` 時傳入 `--check <payloadPath>`，其他副檔名一律傳入 `<payloadPath>`。檢查器本身需要絕對路徑的解譯器與工具路徑，因為子程序環境不帶 `PATH`。

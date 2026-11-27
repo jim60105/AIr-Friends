@@ -75,3 +75,11 @@ If the script fails, read the JSON error on stderr. It contains the fix. Common 
 
 - Maximum **2 edits** per session. Third retry attempts will cause the agent process to be terminated.
 - Ultrathink carefully and ensure you have all the text prepared before proceeding, as you may not get another chance.
+
+## Outbound Message Checks
+
+On Discord and Misskey the deployment may run configured text checkers on your staged `reply.md` before the edit is applied. A rejection leaves the target message and its thread position untouched.
+
+- `SKILL_OUTBOUND_LINT_REJECTED`: revise the SAME staged `reply.md` in the same turn, then invoke the skill again. The result may carry a bounded `data.diagnostic`.
+- `SKILL_OUTBOUND_LINT_UNAVAILABLE`: the checker could not run. Report the unavailable or misconfigured checker instead of rewriting the text blindly.
+- `SKILL_OUTBOUND_PAYLOAD_INVALID`: fix the staged path as the error instructs, then invoke the skill again.

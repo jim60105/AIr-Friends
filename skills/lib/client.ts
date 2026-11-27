@@ -223,11 +223,29 @@ export function readSkillJwt(sessionId: string): string {
 /**
  * Call the Skill API
  */
+export interface SkillCallIdentity {
+  sessionId: string;
+  jwt?: string;
+}
+
+/**
+ * Resolve the owning session and its JWT ONCE, before any asynchronous payload
+ * I/O. Returns `undefined` when no SKILL_JWT_DIR is configured (the
+ * per-spawn unauthenticated shape).
+ */
+export function snapshotSkillIdentity(): SkillCallIdentity | undefined {
+  const jwtDir = process.env["SKILL_JWT_DIR"];
+  if (!jwtDir) return undefined;
+  const sessionId = resolveOwningSessionId();
+  return { sessionId, jwt: readSkillJwt(sessionId) };
+}
+
 export async function callSkillApi(
   apiUrl: string,
   skillName: string,
   sessionId: string,
   parameters: Record<string, unknown>,
+  identity?: SkillCallIdentity,
 ): Promise<{ success: boolean; data?: unknown; error?: string }> {
   const url = `${apiUrl}/api/skill/${skillName}`;
 
@@ -245,13 +263,22 @@ export async function callSkillApi(
   // the CURRENT session. The library substitutes the resolved owner so the
   // agent command line never needs extra params.
   let effectiveSessionId = sessionId;
-  const jwtDir = process.env["SKILL_JWT_DIR"];
-  if (jwtDir) {
+  if (identity !== undefined) {
+    // The identity resolved at script start is authoritative: never re-read the
+    // pointer after asynchronous payload I/O.
+    effectiveSessionId = identity.sessionId;
+    if (identity.jwt) {
+      headers["Authorization"] = `Bearer ${identity.jwt}`;
+    }
+  } else {
+    const jwtDir = process.env["SKILL_JWT_DIR"];
+    if (jwtDir) {
     // Snapshot the owning session + JWT (first call wins; later calls reuse it).
-    const owningSessionId = resolveOwningSessionId();
-    const jwt = readSkillJwt(owningSessionId);
-    headers["Authorization"] = `Bearer ${jwt}`;
-    effectiveSessionId = owningSessionId;
+      const owningSessionId = resolveOwningSessionId();
+      const jwt = readSkillJwt(owningSessionId);
+      headers["Authorization"] = `Bearer ${jwt}`;
+      effectiveSessionId = owningSessionId;
+    }
   }
 
   const response = await fetch(url, {

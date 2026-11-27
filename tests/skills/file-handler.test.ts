@@ -8,8 +8,11 @@ import type { WorkspaceInfo } from "../../src/types/workspace.ts";
 import type { PlatformAdapter } from "@platforms/platform-adapter.ts";
 import type { SendFilePayload } from "../../src/types/platform.ts";
 import fsp from "node:fs/promises";
+import fs from "node:fs";
+import { join } from "node:path";
 import { test } from "bun:test";
 import { isNotFoundError, makeTempDir } from "../../src/utils/fs-compat.ts";
+import { createOutboundLint, type OutboundLint } from "@skills/outbound-lint.ts";
 
 interface CapturedSendFile {
   channelId: string;
@@ -615,6 +618,211 @@ test("FileHandler - existing nested session-staged file delivers in place withou
     assertEquals(await fsp.readFile(`${dir}/tmp/sess_42/file.png`, "utf8"), "nested png bytes");
     const missingRootCopy = await assertRejects(() => fsp.stat(`${dir}/file.png`));
     assertEquals(isNotFoundError(missingRootCopy), true);
+  } finally {
+    await fsp.rm(dir, { recursive: true });
+  }
+});
+
+// --- Outbound caption lint ---
+
+function withPlatform(adapter: PlatformAdapter, platform: string): PlatformAdapter {
+  (adapter as unknown as { platform: string }).platform = platform;
+  return adapter;
+}
+
+test("FileHandler - a rejected caption delivers no files and the retry can use the corrected draft", async () => {
+  const { dir, workspace } = await makeTempWorkspace();
+  try {
+    await fsp.writeFile(join(dir, "img.png"), "fake image");
+    const capture: CapturedSendFile[] = [];
+    const sources: string[] = [];
+    let rejectNext = true;
+    const outboundLint: OutboundLint = {
+      readSource: (input) => Promise.resolve({ raw: input.text }),
+      run: (source) => {
+        sources.push(source.raw);
+        if (!rejectNext) return Promise.resolve({ ok: true as const });
+        rejectNext = false;
+        return Promise.resolve({
+          ok: false as const,
+          result: {
+            success: false,
+            error: "rejected",
+            code: "SKILL_OUTBOUND_LINT_REJECTED",
+          },
+        });
+      },
+    };
+    const handler = new FileHandler(
+      { enabled: true },
+      outboundLint,
+    );
+    const context = createContext(
+      createMockPlatformAdapter({ success: true, messageId: "m", messageIds: ["m"] }, capture),
+      undefined,
+      workspace,
+    );
+
+    const rejected = await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "  draft <b>caption</b>  " },
+      context,
+    );
+    assertEquals(rejected.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(capture.length, 0);
+
+    const retried = await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "  corrected <b>caption</b>  " },
+      context,
+    );
+    assertEquals(retried.success, true);
+    assertEquals(capture.length, 1);
+    assertEquals(capture[0].options?.comment, "  corrected caption  ");
+    // The checker receives the same untrimmed, unstriped bytes that are normalized.
+    assertEquals(sources, ["  draft <b>caption</b>  ", "  corrected <b>caption</b>  "]);
+  } finally {
+    await fsp.rm(dir, { recursive: true });
+  }
+});
+
+test("FileHandler - caption lint covers Misskey, skips email and caption-less sends", async () => {
+  const { dir, workspace } = await makeTempWorkspace();
+  try {
+    await fsp.writeFile(join(dir, "img.png"), "fake image");
+    const runs: string[] = [];
+    const outboundLint: OutboundLint = {
+      readSource: (input) => Promise.resolve({ raw: input.text }),
+      run: () => {
+        runs.push("run");
+        return Promise.resolve({ ok: true as const });
+      },
+    };
+    const handler = new FileHandler({ enabled: true }, outboundLint);
+
+    const misskey = withPlatform(createMockPlatformAdapter(), "misskey");
+    await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "misskey caption" },
+      createContext(misskey, undefined, workspace),
+    );
+    assertEquals(runs.length, 1);
+
+    const email = withPlatform(createMockPlatformAdapter(), "email");
+    await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "email caption" },
+      createContext(email, undefined, workspace),
+    );
+    assertEquals(runs.length, 1);
+
+    await handler.handleSendFile(
+      { filePaths: ["img.png"] },
+      createContext(createMockPlatformAdapter(), undefined, workspace),
+    );
+    assertEquals(runs.length, 1);
+  } finally {
+    await fsp.rm(dir, { recursive: true });
+  }
+});
+
+test("FileHandler - caption lint rejects an invalid path, bypasses an empty caption, checks whitespace", async () => {
+  const { dir, workspace } = await makeTempWorkspace();
+  try {
+    await fsp.writeFile(join(dir, "img.png"), "fake image");
+    const capture: CapturedSendFile[] = [];
+    const runs: string[] = [];
+    let raw = "";
+    const outboundLint: OutboundLint = {
+      readSource: (input) => {
+        if (input.payloadPath === "relative.md") {
+          return Promise.resolve({
+            failure: {
+              success: false,
+              error: "payload invalid",
+              code: "SKILL_OUTBOUND_PAYLOAD_INVALID",
+            },
+          });
+        }
+        return Promise.resolve({ raw });
+      },
+      run: () => {
+        runs.push("run");
+        return Promise.resolve({ ok: true as const });
+      },
+    };
+    const handler = new FileHandler({ enabled: true }, outboundLint);
+    const context = createContext(
+      createMockPlatformAdapter({ success: true }, capture),
+      undefined,
+      workspace,
+    );
+
+    const invalid = await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "posted", captionFilePath: "relative.md" },
+      context,
+    );
+    assertEquals(invalid.code, "SKILL_OUTBOUND_PAYLOAD_INVALID");
+
+    const empty = await handler.handleSendFile(
+      {
+        filePaths: ["img.png"],
+        caption: "posted",
+        captionFilePath: join(workspace.tmpPath, "caption.md"),
+      },
+      context,
+    );
+    // Design: only an authoritative normalized caption of "" bypasses linting.
+    assertEquals(empty.success, true);
+    assertEquals(runs.length, 0);
+    assertEquals(capture[0].options?.comment, "");
+
+    // Whitespace-only captions are non-empty and are checked.
+    raw = "  \n ";
+    const whitespace = await handler.handleSendFile(
+      {
+        filePaths: ["img.png"],
+        caption: "posted",
+        captionFilePath: join(workspace.tmpPath, "caption.md"),
+      },
+      context,
+    );
+    assertEquals(whitespace.success, true);
+    assertEquals(runs.length, 1);
+    assertEquals(capture[1].options?.comment, "  \n ");
+  } finally {
+    await fsp.rm(dir, { recursive: true });
+  }
+});
+
+test("FileHandler - the checker receives exactly the staged caption bytes", async () => {
+  const { dir, workspace } = await makeTempWorkspace();
+  const checkRoot = fs.mkdtempSync(join(dir, "check-"));
+  try {
+    await fsp.mkdir(workspace.tmpPath, { recursive: true });
+    await fsp.writeFile(join(dir, "img.png"), "fake image");
+    const copy = join(checkRoot, "caption-copy.md");
+    const check = join(checkRoot, "copy.sh");
+    fs.writeFileSync(check, `#!/bin/sh\n/bin/cat "$1" > '${copy}'\n`, { mode: 0o755 });
+    const raw = "圖說 $0.3 \\n second line\nthird";
+    const payload = join(workspace.tmpPath, "caption.md");
+    await fsp.writeFile(payload, raw);
+
+    const capture: CapturedSendFile[] = [];
+    const context = createContext(
+      createMockPlatformAdapter({ success: true }, capture),
+      undefined,
+      workspace,
+    );
+    const handler = new FileHandler(
+      { enabled: true },
+      createOutboundLint([check], checkRoot),
+    );
+
+    const result = await handler.handleSendFile(
+      { filePaths: ["img.png"], caption: "stale posted caption", captionFilePath: payload },
+      context,
+    );
+
+    assertEquals(result.success, true);
+    assertEquals(fs.readFileSync(copy, "utf8"), raw);
+    assertEquals(capture[0].options?.comment, "圖說 $0.3 \n second line\nthird");
   } finally {
     await fsp.rm(dir, { recursive: true });
   }

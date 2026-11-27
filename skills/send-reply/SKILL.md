@@ -107,3 +107,15 @@ If the script fails, read the JSON error on stderr. It contains the fix. Common 
 - After a successful reply, use `edit-reply` (within its own edit limit) for the single scoped correction, then exit.
 - Excessive retry attempts will cause the agent process to be terminated.
 - Ultrathink carefully and make the text final before you invoke the skill: a send you cannot confirm cannot be repeated, so a duplicate or a half-finished reply cannot be taken back.
+
+## Outbound Message Checks
+
+The deployment may run configured text checkers on your staged `reply.md` before delivery. A checker failure is a pre-delivery failure: nothing reached the platform and the one-reply limit is untouched.
+
+| Code | What to do |
+| ---- | ---------- |
+| `SKILL_OUTBOUND_LINT_REJECTED` | Revise the SAME staged `reply.md` in the same turn, then invoke the skill again. The result may carry `data.exitCode`, `data.truncated` and a bounded `data.diagnostic` naming the findings. |
+| `SKILL_OUTBOUND_LINT_UNAVAILABLE` | The checker could not run. Do NOT rewrite the text blindly. Report the unavailable or misconfigured checker. |
+| `SKILL_OUTBOUND_PAYLOAD_INVALID` | The staged path could not be used. Write the text under this session's staging directory, pass its absolute path, and invoke the skill again. |
+
+The uncertain-delivery and known-error-correction rules above still apply. A rejection is never an uncertain delivery.

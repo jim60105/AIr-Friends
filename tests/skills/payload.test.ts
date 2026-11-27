@@ -9,6 +9,7 @@ import {
   LEGACY_FREE_TEXT_FLAG_PATTERN,
   PayloadError,
   readPayloadArg,
+  readPayloadFile,
   resolvePayloadPath,
 } from "../../skills/lib/payload.ts";
 import fs from "node:fs";
@@ -395,6 +396,55 @@ test("resolvePayloadPath - missing file raises SKILL_PAYLOAD_NOT_FOUND", async (
       "SKILL_PAYLOAD_NOT_FOUND",
       "edit/write",
       "--message-file",
+    );
+  } finally {
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("readPayloadFile - returns content and real path without consuming the file", async () => {
+  const ws = setupWorkspace();
+  try {
+    const staged = join(ws, "tmp", "sess_own", "reply.md");
+    fs.writeFileSync(staged, "keep me\nsecond line");
+
+    const payload = await readPayloadFile(
+      ["--session-id", "sess_own", "--message-file", staged],
+      "message",
+      opts(ws),
+    );
+
+    assertEquals(payload?.content, "keep me\nsecond line");
+    assertEquals(payload?.path, fs.realpathSync(staged));
+    assertEquals(fs.readFileSync(staged, "utf8"), "keep me\nsecond line");
+  } finally {
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("readPayloadFile - enforces containment and existence like readPayloadArg", async () => {
+  const ws = setupWorkspace();
+  try {
+    await expectPayloadError(
+      () =>
+        readPayloadFile(
+          ["--message-file", join(ws, "reply.md")],
+          "message",
+          opts(ws),
+        ),
+      "SKILL_PAYLOAD_OUT_OF_BOUNDS",
+      "staging",
+    );
+
+    await expectPayloadError(
+      () =>
+        readPayloadFile(
+          ["--message-file", join(ws, "tmp", "sess_own", "missing.md")],
+          "message",
+          opts(ws),
+        ),
+      "SKILL_PAYLOAD_NOT_FOUND",
+      "written FIRST",
     );
   } finally {
     fs.rmSync(ws, { recursive: true });

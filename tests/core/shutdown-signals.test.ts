@@ -271,7 +271,6 @@ const server = new DashboardServer({
     register: () => "",
     generateSessionId: () => "mock",
     markReplySent: () => false,
-    unmarkReplySent: () => {},
     incrementReplyCount: () => 0,
     getReplyCount: () => 0,
     incrementEditCount: () => 0,

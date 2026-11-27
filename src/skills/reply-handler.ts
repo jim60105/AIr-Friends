@@ -10,6 +10,8 @@ import type {
   SkillResult,
 } from "./types.ts";
 import type { Attachment } from "../types/events.ts";
+import type { OutboundLint, OutboundLintSource } from "./outbound-lint.ts";
+import { sessionStagingDir } from "@core/session-staging.ts";
 
 import { repliesSentTotal } from "@utils/metrics.ts";
 
@@ -32,8 +34,20 @@ export function unescapeNewlines(text: string): string {
   return text.replaceAll("\\n", "\n");
 }
 
+/**
+ * Only the two adapters with a bounded message length (Discord 2,000 and
+ * Misskey 3,000 characters) participate in outbound linting. Email and every
+ * other platform bypass it entirely.
+ */
+export function isOutboundLintPlatform(context: SkillContext): boolean {
+  const platform = context.platformAdapter.platform;
+  return platform === "discord" || platform === "misskey";
+}
+
 export class ReplyHandler {
   private replySentMap: Map<string, boolean> = new Map();
+
+  constructor(private readonly outboundLint?: OutboundLint) {}
 
   /**
    * Generate session key for tracking if reply was sent
@@ -116,11 +130,28 @@ export class ReplyHandler {
         }
       }
 
-      // Strip XML-like tags from message content
-      const cleanedMessage = stripXmlTags(params.message);
+      // Strip XML-like tags from message content, then convert literal \n to
+      // actual newline characters.
+      let formattedMessage = unescapeNewlines(stripXmlTags(params.message));
 
-      // Convert literal \n to actual newline characters
-      const formattedMessage = unescapeNewlines(cleanedMessage);
+      if (this.outboundLint && isOutboundLintPlatform(context)) {
+        const source = await this.outboundLint.readSource({
+          text: params.message,
+          payloadPath: params.messageFilePath,
+          workspaceTmpRoot: context.workspace.tmpPath,
+          stagingRoot: sessionStagingDir(context.workspace, context.sessionId),
+        });
+        if ("failure" in source) return source.failure;
+        if (source.raw.trim().length === 0) {
+          return {
+            success: false,
+            error: "Message cannot be empty",
+          };
+        }
+        formattedMessage = unescapeNewlines(stripXmlTags(source.raw));
+        const lint = await this.outboundLint.run(source);
+        if (!lint.ok) return lint.result;
+      }
 
       // Send reply via platform adapter
       const result = await context.platformAdapter.sendReply(
@@ -259,11 +290,29 @@ export class ReplyHandler {
         };
       }
 
-      // Strip XML-like tags from message content
-      const cleanedMessage = stripXmlTags(params.message);
+      // Strip XML-like tags from message content, then convert literal \n to
+      // actual newline characters.
+      const outboundLint = this.outboundLint;
+      let formattedMessage = unescapeNewlines(stripXmlTags(params.message));
+      let lintSource: OutboundLintSource | undefined;
 
-      // Convert literal \n to actual newline characters
-      const formattedMessage = unescapeNewlines(cleanedMessage);
+      if (outboundLint && isOutboundLintPlatform(context)) {
+        const source = await outboundLint.readSource({
+          text: params.message,
+          payloadPath: params.messageFilePath,
+          workspaceTmpRoot: context.workspace.tmpPath,
+          stagingRoot: sessionStagingDir(context.workspace, context.sessionId),
+        });
+        if ("failure" in source) return source.failure;
+        if (source.raw.trim().length === 0) {
+          return {
+            success: false,
+            error: "Message cannot be empty",
+          };
+        }
+        formattedMessage = unescapeNewlines(stripXmlTags(source.raw));
+        lintSource = source;
+      }
 
       // Fetch current message content and compare before editing
       try {
@@ -290,6 +339,14 @@ export class ReplyHandler {
         }
       } catch {
         // fetchMessage failure should not block editing — proceed with the edit
+      }
+
+      // The check runs AFTER the unchanged-content short-circuit and OUTSIDE the
+      // fetch try/catch: a fetch failure still reaches the checker, while a lint
+      // failure is never swallowed.
+      if (lintSource !== undefined && outboundLint) {
+        const lint = await outboundLint.run(lintSource);
+        if (!lint.ok) return lint.result;
       }
 
       // Edit message via platform adapter. Threading anchor: the reply's OWN

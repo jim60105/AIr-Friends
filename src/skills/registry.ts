@@ -19,6 +19,7 @@ import type { IdentityRegistry } from "@core/identity-registry.ts";
 import type { SkillContext, SkillHandler, SkillResult } from "./types.ts";
 import type { MemoryStore } from "@core/memory-store.ts";
 import type { MemoryRecallConfig, RemindersConfig, SendFileSkillConfig } from "../types/config.ts";
+import type { OutboundLint } from "./outbound-lint.ts";
 
 const logger = createLogger("SkillRegistry");
 
@@ -60,11 +61,12 @@ export class SkillRegistry {
       forwardSourceStore?: EmailForwardSourceStore;
     },
     identityRegistry?: IdentityRegistry,
+    outboundLint?: OutboundLint,
   ) {
     // One retriever per process: every session shares its snapshot cache.
     this.memoryRetriever = new MemoryRetriever(memoryStore, recallConfig ?? DEFAULT_RECALL_CONFIG);
     this.memoryHandler = new MemoryHandler(memoryStore, this.memoryRetriever, identityRegistry);
-    this.replyHandler = new ReplyHandler();
+    this.replyHandler = new ReplyHandler(outboundLint);
     this.reactionHandler = new ReactionHandler();
     this.contextHandler = new ContextHandler();
     this.sendFileConfig = sendFileConfig;
@@ -76,7 +78,7 @@ export class SkillRegistry {
     }
 
     if (sendFileConfig?.enabled) {
-      this.fileHandler = new FileHandler(sendFileConfig);
+      this.fileHandler = new FileHandler(sendFileConfig, outboundLint);
     }
 
     this.registerSkills();

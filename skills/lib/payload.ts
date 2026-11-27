@@ -235,7 +235,18 @@ export function resolvePayloadPath(
 }
 
 /**
- * Read the value of a payload-file argument from raw CLI arguments.
+ * A payload file read by a skill script, with the resolved real path retained
+ * so the script can hand the same bytes to the Skill API and later delete it.
+ */
+export interface PayloadFile {
+  content: string;
+  /** Real path resolved and containment-checked against the staging directory. */
+  path: string;
+}
+
+/**
+ * Read the value of a payload-file argument from raw CLI arguments and keep
+ * the file in place.
  *
  * - Any token matching {@link LEGACY_FREE_TEXT_FLAG_PATTERN} raises
  *   `SKILL_LEGACY_FLAG` (both `--flag value` and `--flag=value` forms).
@@ -244,15 +255,14 @@ export function resolvePayloadPath(
  *   `SKILL_LEGACY_FLAG` the same way, before any file is touched.
  * - The payload value comes from `--<flagName>-file` (or `--<flagName>-file=…`
  *   or the configured short alias).
- * - The value is resolved via {@link resolvePayloadPath}, read verbatim as
- *   UTF-8, and the payload file is best-effort deleted after the successful
- *   read.
+ * - The value is resolved via {@link resolvePayloadPath} and read verbatim as
+ *   UTF-8.
  * - A REQUIRED payload with no flag raises `SKILL_MISSING_PAYLOAD`; an
  *   OPTIONAL payload that is omitted returns `undefined`.
  *
- * Returns the file content (which may be an empty string).
+ * Returns the file content (which may be an empty string) and its real path.
  */
-export async function readPayloadArg(
+export async function readPayloadFile(
   args: string[],
   flagName: string,
   options: {
@@ -274,7 +284,7 @@ export async function readPayloadArg(
      */
     requireSessionMatch?: boolean;
   },
-): Promise<string | undefined> {
+): Promise<PayloadFile | undefined> {
   const fileFlag = `--${flagName}-file`;
   const required = options.required ?? true;
   const cwd = options.cwd ?? process.cwd();
@@ -331,15 +341,42 @@ export async function readPayloadArg(
     );
   }
 
+  return { content, path };
+}
+
+/**
+ * Read the value of a payload-file argument and consume the file.
+ *
+ * Thin wrapper over {@link readPayloadFile}: after a successful read the
+ * payload file is best-effort deleted, preserving the read-and-delete behavior
+ * every pre-existing caller relies on.
+ */
+export async function readPayloadArg(
+  args: string[],
+  flagName: string,
+  options: {
+    sessionId: string;
+    example: string;
+    fileName: string;
+    alias?: string;
+    required?: boolean;
+    cwd?: string;
+    extraFreeTextFlags?: readonly string[];
+    requireSessionMatch?: boolean;
+  },
+): Promise<string | undefined> {
+  const payload = await readPayloadFile(args, flagName, options);
+  if (payload === undefined) return undefined;
+
   // Best-effort: the payload is consumed; remove it so it cannot be re-sent or
   // confuse a later session. Failures are ignored (read-only filesystem, etc.).
   try {
-    await fsp.unlink(path);
+    await fsp.unlink(payload.path);
   } catch {
     // Ignore deletion failures.
   }
 
-  return content;
+  return payload.content;
 }
 
 function twoStepGuidance(flagName: string, options: { fileName: string; example: string }): string {

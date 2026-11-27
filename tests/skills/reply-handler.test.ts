@@ -7,6 +7,10 @@ import type { WorkspaceInfo } from "../../src/types/workspace.ts";
 import type { PlatformAdapter } from "@platforms/platform-adapter.ts";
 import type { LocalEmailAttachment, PlatformMessage } from "../../src/types/events.ts";
 import { test } from "bun:test";
+import fs from "node:fs";
+import { join } from "node:path";
+import { makeTempDirSync } from "../../src/utils/fs-compat.ts";
+import { createOutboundLint, type OutboundLint } from "@skills/outbound-lint.ts";
 
 // Create a mock platform adapter
 const createMockPlatformAdapter = (
@@ -1574,4 +1578,273 @@ test("ReplyHandler - get-message hides private detail when staging fails", async
 
   assertEquals(result.success, false);
   assertEquals(result.error, "email_attachment_unavailable");
+});
+
+// --- Outbound lint integration ---
+
+function lintWorkspace(platform: "discord" | "misskey" | "email" = "discord"): WorkspaceInfo {
+  const root = makeTempDirSync({ prefix: "reply-lint-" });
+  return {
+    key: `${platform}/lint`,
+    components: { platform, userId: "lint" },
+    path: root,
+    tmpPath: root,
+    isDm: true,
+  };
+}
+
+function lintContext(
+  workspace: WorkspaceInfo,
+  platform: "discord" | "misskey" | "email",
+  onSend: (message: string) => void = () => {},
+  onEdit: (message: string) => void = () => {},
+  currentMessage: PlatformMessage | null = null,
+): SkillContext {
+  const adapter = {
+    platform,
+    capabilities: { maxMessageLength: 2000 },
+    sendReply: (_channelId: string, message: string) => {
+      onSend(message);
+      return Promise.resolve({ success: true, messageId: "msg_lint" });
+    },
+    editMessage: (_channelId: string, _messageId: string, message: string) => {
+      onEdit(message);
+      return Promise.resolve({ success: true, messageId: "msg_lint" });
+    },
+    fetchMessage: () => Promise.resolve(currentMessage),
+    getUsername: () => Promise.resolve("bot"),
+    isSelf: () => false,
+  } as unknown as PlatformAdapter;
+
+  return {
+    workspace,
+    platformAdapter: adapter,
+    channelId: "chan",
+    userId: "user",
+    lastSentMessageId: "msg_lint",
+  } as SkillContext;
+}
+
+test("ReplyHandler - a lint rejection on Discord delivers nothing and returns the typed result", async () => {
+  const sent: string[] = [];
+  const lints: number[] = [];
+  const outboundLint: OutboundLint = {
+    readSource: () => Promise.resolve({ raw: "  checked text  " }),
+    run: () => {
+      lints.push(1);
+      return Promise.resolve({
+        ok: false as const,
+        result: {
+          success: false,
+          error: "rejected",
+          code: "SKILL_OUTBOUND_LINT_REJECTED",
+        },
+      });
+    },
+  };
+  const workspace = lintWorkspace("discord");
+  try {
+    const result = await new ReplyHandler(outboundLint).handleSendReply(
+      { message: "posted text", messageFilePath: join(workspace.tmpPath, "reply.md") },
+      lintContext(workspace, "discord", (message) => sent.push(message)),
+    );
+
+    assertEquals(result.success, false);
+    assertEquals(result.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(lints.length, 1);
+    assertEquals(sent.length, 0);
+  } finally {
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+  }
+});
+
+test("ReplyHandler - linting applies to Misskey and bypasses email", async () => {
+  const runs: string[] = [];
+  const outboundLint: OutboundLint = {
+    readSource: (input) => Promise.resolve({ raw: input.text }),
+    run: () => {
+      runs.push("run");
+      return Promise.resolve({ ok: true as const });
+    },
+  };
+  const misskey = lintWorkspace("misskey");
+  const email = lintWorkspace("email");
+  try {
+    await new ReplyHandler(outboundLint).handleSendReply(
+      { message: "misskey text" },
+      lintContext(misskey, "misskey"),
+    );
+    assertEquals(runs.length, 1);
+
+    await new ReplyHandler(outboundLint).handleSendReply(
+      { message: "email text" },
+      lintContext(email, "email"),
+    );
+    assertEquals(runs.length, 1);
+  } finally {
+    fs.rmSync(misskey.path, { recursive: true, force: true });
+    fs.rmSync(email.path, { recursive: true, force: true });
+  }
+});
+
+test("ReplyHandler - a payload-path failure and a blank authoritative draft deliver nothing", async () => {
+  const sent: string[] = [];
+  const runs: string[] = [];
+  const outboundLint: OutboundLint = {
+    readSource: (input) => {
+      if (input.payloadPath === "relative.md") {
+        return Promise.resolve({
+          failure: {
+            success: false,
+            error: "payload invalid",
+            code: "SKILL_OUTBOUND_PAYLOAD_INVALID",
+          },
+        });
+      }
+      return Promise.resolve({ raw: "   \n  " });
+    },
+    run: () => {
+      runs.push("run");
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const workspace = lintWorkspace("discord");
+  try {
+    const invalid = await new ReplyHandler(outboundLint).handleSendReply(
+      { message: "posted", messageFilePath: "relative.md" },
+      lintContext(workspace, "discord", (message) => sent.push(message)),
+    );
+    assertEquals(invalid.code, "SKILL_OUTBOUND_PAYLOAD_INVALID");
+
+    const blank = await new ReplyHandler(outboundLint).handleSendReply(
+      { message: "posted", messageFilePath: join(workspace.tmpPath, "reply.md") },
+      lintContext(workspace, "discord", (message) => sent.push(message)),
+    );
+    assertEquals(blank.success, false);
+    assertEquals(blank.error, "Message cannot be empty");
+    assertEquals(runs.length, 0);
+    assertEquals(sent.length, 0);
+  } finally {
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+  }
+});
+
+test("ReplyHandler - edit-reply lints only when the edit would proceed", async () => {
+  const edits: string[] = [];
+  const runs: number[] = [];
+  let failing = false;
+  const outboundLint: OutboundLint = {
+    readSource: (input) => Promise.resolve({ raw: input.text }),
+    run: () => {
+      runs.push(1);
+      if (!failing) return Promise.resolve({ ok: true as const });
+      return Promise.resolve({
+        ok: false as const,
+        result: {
+          success: false,
+          error: "rejected",
+          code: "SKILL_OUTBOUND_LINT_REJECTED",
+        },
+      });
+    },
+  };
+  const handler = new ReplyHandler(outboundLint);
+  const workspace = lintWorkspace("discord");
+  try {
+    // edit-reply requires a prior reply in this workspace/channel.
+    await handler.handleSendReply(
+      { message: "seed reply" },
+      lintContext(workspace, "discord"),
+    );
+    failing = true;
+
+    const rejected = await handler.handleEditReply(
+      {
+        messageId: "msg_lint",
+        message: "new text",
+        messageFilePath: join(workspace.tmpPath, "reply.md"),
+      },
+      lintContext(workspace, "discord", undefined, (message) => edits.push(message)),
+    );
+    assertEquals(rejected.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(edits.length, 0);
+    assertEquals(runs.length, 2);
+
+    // Unchanged content short-circuits BEFORE the checker.
+    const current = {
+      id: "msg_lint",
+      content: "same text",
+      authorId: "bot",
+    } as unknown as PlatformMessage;
+    const unchanged = await handler.handleEditReply(
+      { messageId: "msg_lint", message: "same text" },
+      lintContext(workspace, "discord", undefined, (message) => edits.push(message), current),
+    );
+    assertEquals(unchanged.success, false);
+    assertEquals(unchanged.error?.includes("same as the current message content"), true);
+    assertEquals(runs.length, 2);
+    assertEquals(edits.length, 0);
+  } finally {
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+  }
+});
+
+test("ReplyHandler - the checker receives exactly the bytes the adapter delivers", async () => {
+  const workspace = lintWorkspace("discord");
+  const checkRoot = makeTempDirSync({ prefix: "reply-lint-check-" });
+  try {
+    const copy = join(checkRoot, "delivered.md");
+    const check = join(checkRoot, "copy.sh");
+    fs.writeFileSync(check, `#!/bin/sh\n/bin/cat "$1" > '${copy}'\n`, { mode: 0o755 });
+    const payload = join(workspace.tmpPath, "reply.md");
+    const raw = "第一行 <b>bold</b> \\n second $0.5\n第三行";
+    fs.writeFileSync(payload, raw);
+    const delivered: string[] = [];
+    const handler = new ReplyHandler(createOutboundLint([check], checkRoot));
+
+    const result = await handler.handleSendReply(
+      { message: "stale posted text", messageFilePath: payload },
+      lintContext(workspace, "discord", (message) => delivered.push(message)),
+    );
+
+    assertEquals(result.success, true);
+    assertEquals(delivered.length, 1);
+    assertEquals(fs.readFileSync(copy, "utf8"), raw);
+    assertEquals(delivered[0], unescapeNewlines(stripXmlTags(raw)));
+  } finally {
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+    fs.rmSync(checkRoot, { recursive: true, force: true });
+  }
+});
+
+test("ReplyHandler - edit-reply checker sees the staged bytes and delivery uses them", async () => {
+  const workspace = lintWorkspace("discord");
+  const checkRoot = makeTempDirSync({ prefix: "reply-lint-edit-" });
+  try {
+    const copy = join(checkRoot, "delivered.md");
+    const check = join(checkRoot, "copy.sh");
+    fs.writeFileSync(check, `#!/bin/sh\n/bin/cat "$1" > '${copy}'\n`, { mode: 0o755 });
+    const payload = join(workspace.tmpPath, "reply.md");
+    fs.writeFileSync(payload, "staged edit $0");
+    const edits: string[] = [];
+    const handler = new ReplyHandler(createOutboundLint([check], checkRoot));
+
+    // edit-reply requires a prior reply in this workspace/channel.
+    await handler.handleSendReply(
+      { message: "seed reply" },
+      lintContext(workspace, "discord"),
+    );
+
+    const result = await handler.handleEditReply(
+      { messageId: "msg_lint", message: "stale edit", messageFilePath: payload },
+      lintContext(workspace, "discord", undefined, (message) => edits.push(message)),
+    );
+
+    assertEquals(result.success, true);
+    assertEquals(fs.readFileSync(copy, "utf8"), "staged edit $0");
+    assertEquals(edits, ["staged edit $0"]);
+  } finally {
+    fs.rmSync(workspace.path, { recursive: true, force: true });
+    fs.rmSync(checkRoot, { recursive: true, force: true });
+  }
 });

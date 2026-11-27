@@ -673,7 +673,10 @@ export class SkillAPIServer {
       };
     }
 
-    // Mark reply as sent BEFORE execution for session tracking
+    // Reply-count and doom-loop gates run before execution. The published
+    // delivery flag is NOT reserved here: a pre-delivery failure (including a
+    // lint rejection) must never publish it, and one request's failure must
+    // never clear another request's confirmed delivery.
     if (skillName === "send-reply") {
       const currentCount = this.sessionRegistry.getReplyCount(body.sessionId);
       if (currentCount >= MAX_REPLIES_PER_SESSION) {
@@ -722,8 +725,7 @@ export class SkillAPIServer {
         };
       }
 
-      const marked = this.sessionRegistry.markReplySent(body.sessionId);
-      if (!marked) {
+      if (!this.sessionRegistry.has(body.sessionId)) {
         return {
           success: false,
           error: "Session not found",
@@ -984,6 +986,19 @@ export class SkillAPIServer {
     const emailAccounting = this.accountEmailSkillOutcome(session, skillName, result);
     const emailSlotConsumed = emailAccounting.slotConsumed;
 
+    // Publish the delivery flag only after a confirmed delivery (or a recorded
+    // email submission). A failure leaves it untouched, so an overlapping
+    // rejection cannot erase a successful reply.
+    if (skillName === "send-reply" && (result.success || emailSlotConsumed)) {
+      const published = this.sessionRegistry.markReplySent(body.sessionId);
+      if (!published) {
+        logger.warn(
+          "Send-reply delivered but the session disappeared before publishing the delivery flag",
+          { sessionId: body.sessionId },
+        );
+      }
+    }
+
     // Audit: email_operation — the operator's stable correlation of one submitted,
     // failed or unknown email (and its sent-copy state) without any content. A
     // result that reported nothing but whose durable evidence the accounting just
@@ -1007,15 +1022,6 @@ export class SkillAPIServer {
           ...(emailSubmission.safeCode === undefined ? {} : { safeCode: emailSubmission.safeCode }),
         });
       }
-    }
-
-    // Rollback if send-reply failed
-    if (skillName === "send-reply" && !result.success && !emailSlotConsumed) {
-      this.sessionRegistry.unmarkReplySent(body.sessionId);
-      logger.warn("Send-reply failed, unmarked session", {
-        sessionId: body.sessionId,
-        error: result.error,
-      });
     }
 
     // Increment reply count on successful send-reply

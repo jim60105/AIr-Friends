@@ -1030,3 +1030,30 @@ test("SessionRegistry - recordOwnership write-once immutable semantics", () => {
 
   registry.stop();
 });
+
+test("SessionRegistry - delivery flags are publish-only, with no rollback API", () => {
+  const registry = new SessionRegistry();
+  const sid = registry.register({
+    platform: "discord",
+    channelId: "456",
+    userId: "123",
+    isDm: false,
+    workspace: {
+      key: "test/123",
+      components: { platform: "discord" as const, userId: "123" },
+      path: "/tmp/test",
+      tmpPath: "/tmp/test/tmp",
+      isDm: false,
+    },
+  });
+
+  assertEquals(registry.hasReplySent(sid), false);
+  assertEquals(registry.markReplySent(sid), true);
+  assertEquals(registry.hasReplySent(sid), true);
+  assertEquals(
+    typeof (registry as unknown as Record<string, unknown>).unmarkReplySent,
+    "undefined",
+  );
+
+  registry.stop();
+});

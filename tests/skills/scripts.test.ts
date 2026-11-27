@@ -20,11 +20,16 @@ const REPO_ROOT = resolve(import.meta.dirname ?? ".", "..", "..");
 
 interface MockApi {
   url: string;
-  requests: Array<{ skillName: string; sessionId: string; parameters: Record<string, unknown> }>;
+  requests: Array<{
+    skillName: string;
+    sessionId: string;
+    parameters: Record<string, unknown>;
+    authorization: string | null;
+  }>;
   close: () => Promise<void>;
 }
 
-function startMockApi(): MockApi {
+function startMockApi(response?: () => Response): MockApi {
   const requests: MockApi["requests"] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -39,8 +44,9 @@ function startMockApi(): MockApi {
         skillName,
         sessionId: body.sessionId ?? "",
         parameters: body.parameters ?? {},
+        authorization: req.headers.get("authorization"),
       });
-      return Response.json({ success: true, data: {} });
+      return response ? response() : Response.json({ success: true, data: {} });
     },
   });
   return {
@@ -182,6 +188,169 @@ test("scripts - send-reply delivers empty payload verbatim", async () => {
     assertEquals(api.requests[0].parameters.message, "");
   } finally {
     await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - send-reply posts messageFilePath and keeps the staged file after a rejection", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi(() =>
+    Response.json({
+      success: false,
+      error: "The outbound message checker rejected the staged text",
+      code: "SKILL_OUTBOUND_LINT_REJECTED",
+    })
+  );
+  try {
+    const payload = join(ws, "tmp", "sess_own", "reply.md");
+    fs.writeFileSync(payload, "draft to revise");
+
+    const result = await runScript(
+      SEND_REPLY,
+      ["--session-id", "sess_own", "--api-url", api.url, "--message-file", payload],
+      ws,
+    );
+
+    assertEquals(result.code, 1);
+    assertEquals(api.requests.length, 1);
+    assertEquals(api.requests[0].parameters.message, "draft to revise");
+    assertEquals(api.requests[0].parameters.messageFilePath, fs.realpathSync(payload));
+    // The agent must be able to revise the SAME staged file in this turn.
+    assertEquals(fs.readFileSync(payload, "utf8"), "draft to revise");
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - send-reply posts messageFilePath and deletes the file on success", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi();
+  try {
+    const payload = join(ws, "tmp", "sess_own", "reply.md");
+    fs.writeFileSync(payload, "delivered");
+    const realPayload = fs.realpathSync(payload);
+
+    const result = await runScript(
+      SEND_REPLY,
+      ["--session-id", "sess_own", "--api-url", api.url, "--message-file", payload],
+      ws,
+    );
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(api.requests[0].parameters.messageFilePath, realPayload);
+    assertEquals(fs.existsSync(payload), false);
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - edit-reply posts messageFilePath and keeps the file after a rejection", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi(() =>
+    Response.json({
+      success: false,
+      error: "The outbound message checker rejected the staged text",
+      code: "SKILL_OUTBOUND_LINT_REJECTED",
+    })
+  );
+  try {
+    const payload = join(ws, "tmp", "sess_own", "reply.md");
+    fs.writeFileSync(payload, "edited draft");
+
+    const result = await runScript(
+      "skills/edit-reply/scripts/edit-reply.ts",
+      [
+        "--session-id",
+        "sess_own",
+        "--api-url",
+        api.url,
+        "--message-id",
+        "msg-1",
+        "--message-file",
+        payload,
+      ],
+      ws,
+    );
+
+    assertEquals(result.code, 1);
+    assertEquals(api.requests[0].parameters.messageId, "msg-1");
+    assertEquals(api.requests[0].parameters.messageFilePath, fs.realpathSync(payload));
+    assertEquals(fs.readFileSync(payload, "utf8"), "edited draft");
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - send-file posts captionFilePath and keeps it after a rejection", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi(() =>
+    Response.json({
+      success: false,
+      error: "The outbound message checker rejected the staged text",
+      code: "SKILL_OUTBOUND_LINT_REJECTED",
+    })
+  );
+  try {
+    const payload = join(ws, "tmp", "sess_own", "caption.md");
+    fs.writeFileSync(payload, "caption draft");
+
+    const result = await runScript(
+      "skills/send-file/scripts/send-file.ts",
+      [
+        "--session-id",
+        "sess_own",
+        "--api-url",
+        api.url,
+        "--file-paths",
+        "x.png",
+        "--caption-file",
+        payload,
+      ],
+      ws,
+    );
+
+    assertEquals(result.code, 1);
+    assertEquals(api.requests[0].parameters.caption, "caption draft");
+    assertEquals(api.requests[0].parameters.captionFilePath, fs.realpathSync(payload));
+    assertEquals(fs.readFileSync(payload, "utf8"), "caption draft");
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - shared mode sends the identity resolved before payload I/O", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi();
+  const jwtDir = makeTempDirSync();
+  try {
+    await fsp.writeFile(
+      join(jwtDir, "active.json"),
+      JSON.stringify({ sessionId: "sess_B", staging: join(ws, "tmp") }),
+    );
+    await fsp.writeFile(join(jwtDir, "sess_B.jwt"), "test-jwt\n");
+    fs.mkdirSync(join(ws, "tmp", "sess_B"), { recursive: true });
+    const payload = join(ws, "tmp", "sess_B", "reply.md");
+    fs.writeFileSync(payload, "shared reply");
+    const realPayload = fs.realpathSync(payload);
+
+    const result = await runScript(
+      SEND_REPLY,
+      ["--session-id", "sess_A", "--api-url", api.url, "--message-file", payload],
+      ws,
+      { SKILL_SHARED_PROCESS: "1", SKILL_JWT_DIR: jwtDir },
+    );
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(api.requests[0].sessionId, "sess_B");
+    assertEquals(api.requests[0].authorization, "Bearer test-jwt");
+    assertEquals(api.requests[0].parameters.messageFilePath, realPayload);
+  } finally {
+    await api.close();
+    await fsp.rm(jwtDir, { recursive: true });
     fs.rmSync(ws, { recursive: true });
   }
 });

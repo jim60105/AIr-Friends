@@ -3367,3 +3367,93 @@ test("identity groups - invalid group in IDENTITIES override rejected", async ()
     });
   });
 });
+
+// --- Outbound message lint config validation tests ---
+
+const outboundBaseConfig = `
+platforms:
+  discord:
+    token: "test-token"
+    enabled: true
+  misskey:
+    enabled: false
+agent:
+  model: "gpt-4"
+  systemPromptPath: "./prompts/system_reply.md"
+  tokenLimit: 20000
+workspace:
+  repoPath: "./data"
+  workspacesDir: "workspaces"
+`;
+
+function outboundSkillsConfig(skillsYaml: string): string {
+  return outboundBaseConfig + skillsYaml;
+}
+
+test("outbound lint - omitted section and omitted checks are disabled", async () => {
+  await withTestConfig(outboundBaseConfig, async (dir) => {
+    assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);
+  });
+  await withTestConfig(
+    outboundSkillsConfig("skills:\n  sendFile:\n    enabled: false\n"),
+    async (dir) => {
+      assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);
+    },
+  );
+});
+
+test("outbound lint - absolute paths are preserved in configuration order without probing", async () => {
+  const checks = [
+    "/nonexistent/check-style.sh",
+    "/nonexistent/check-chinese.bash",
+    "/nonexistent/convert.py",
+  ];
+  const yaml = [
+    "skills:",
+    "  outboundLint:",
+    "    checks:",
+    ...checks.map((check) => `      - "${check}"`),
+    "",
+  ].join("\n");
+  await withTestConfig(outboundSkillsConfig(yaml), async (dir) => {
+    assertEquals((await loadConfig(dir)).skills?.outboundLint?.checks, checks);
+  });
+});
+
+test("outbound lint - invalid shapes fail with CONFIG_INVALID and a field context", async () => {
+  const invalidBlocks = [
+    "skills:\n  outboundLint: null\n",
+    "skills:\n  outboundLint: [/abs/check.sh]\n",
+    "skills:\n  outboundLint:\n    checks: []\n",
+    "skills:\n  outboundLint:\n    checks: /abs/check.sh\n",
+    "skills:\n  outboundLint:\n    checks:\n      - 7\n",
+    'skills:\n  outboundLint:\n    checks:\n      - ""\n',
+    'skills:\n  outboundLint:\n    checks:\n      - "relative/check.sh"\n',
+    'skills:\n  outboundLint:\n    checks:\n      - "/abs/ok.sh"\n      - "bad\\0check"\n',
+  ];
+
+  for (const block of invalidBlocks) {
+    await withTestConfig(outboundSkillsConfig(block), async (dir) => {
+      let caught: ConfigError | undefined;
+      try {
+        await loadConfig(dir);
+      } catch (error) {
+        if (error instanceof ConfigError) caught = error;
+      }
+      if (caught === undefined) {
+        throw new Error(`expected ConfigError for block: ${JSON.stringify(block)}`);
+      }
+      assertEquals(caught.code, ErrorCode.CONFIG_INVALID);
+      const context = caught.context as Record<string, unknown>;
+      const sectionOnly = block.includes("outboundLint: null") ||
+        block.includes("outboundLint: [/abs/check.sh]");
+      assertEquals(
+        context.field,
+        sectionOnly ? "skills.outboundLint" : "skills.outboundLint.checks",
+      );
+      if (block.includes("bad")) {
+        assertEquals(context.index, 1);
+      }
+    });
+  }
+});

@@ -2,7 +2,7 @@
 
 import { parse as parseYaml } from "yaml";
 import { isNotFoundError, pathExists as exists } from "../utils/fs-compat.ts";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { createLogger } from "@utils/logger.ts";
 import { applyEnvOverrides, getEnvironment } from "@utils/env.ts";
 import { createTemplateEngine, renderTemplate } from "./template-renderer.ts";
@@ -1526,6 +1526,55 @@ function validateConfig(config: Record<string, unknown>): void {
       logger.info("Validated {count} MCP server(s)", { count: validServers.length });
     }
   }
+
+  validateOutboundLintConfig(config.skills);
+}
+
+/**
+ * Validate the optional `skills.outboundLint` section.
+ *
+ * Never probes the filesystem: a checker that disappears is a delivery-time
+ * `SKILL_OUTBOUND_LINT_UNAVAILABLE`, not a startup failure. The array order is
+ * preserved because it defines the reported exit code and diagnostic order.
+ */
+function validateOutboundLintConfig(skills: unknown): void {
+  if (skills === undefined || skills === null) return;
+  if (typeof skills !== "object" || Array.isArray(skills)) return;
+
+  const section = (skills as Record<string, unknown>).outboundLint;
+  if (section === undefined) return;
+  if (typeof section !== "object" || section === null || Array.isArray(section)) {
+    throw new ConfigError(
+      ErrorCode.CONFIG_INVALID,
+      "skills.outboundLint must be a mapping",
+      { field: "skills.outboundLint" },
+    );
+  }
+
+  const checks = (section as Record<string, unknown>).checks;
+  if (checks === undefined) return;
+  if (!Array.isArray(checks) || checks.length === 0) {
+    throw new ConfigError(
+      ErrorCode.CONFIG_INVALID,
+      "skills.outboundLint.checks must be a non-empty array",
+      { field: "skills.outboundLint.checks" },
+    );
+  }
+
+  checks.forEach((value, index) => {
+    if (
+      typeof value !== "string" ||
+      value.length === 0 ||
+      value.includes("\0") ||
+      !isAbsolute(value)
+    ) {
+      throw new ConfigError(
+        ErrorCode.CONFIG_INVALID,
+        `skills.outboundLint.checks[${index}] must be a non-empty absolute path without NUL`,
+        { field: "skills.outboundLint.checks", index },
+      );
+    }
+  });
 }
 
 /**

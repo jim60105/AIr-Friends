@@ -102,6 +102,9 @@ env:
   # (default: skills; relative values anchor at the deployment working directory).
   AGENT_SKILLS_DIR: '/home/air/.agents/skills'
   #
+  # Outbound message lint has no chart value and no environment variable. Set
+  # `skills.outboundLint.checks` in the mounted config YAML only.
+  #
   # OMP native discovery is authored SEPARATELY from AGENT_SKILLS_DIR: the native OMP
   # settings YAML declares the agent's own skill root in `skills.customDirectories`,
   # and native OMP reads its model catalog from the config HOME's own
