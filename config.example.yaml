@@ -457,6 +457,17 @@ skills:
     maxFilesPerInvocation: 10   # Max files per send-file invocation (default: 10, Discord attachment cap); override with env SKILL_SEND_FILE_MAX_FILES_PER_INVOCATION
     maxTotalSizeMb: 50          # Max aggregate file size per invocation in MB (default: 50); override with env SKILL_SEND_FILE_MAX_TOTAL_SIZE_MB
 
+  # Outbound message lint (YAML only — there is no environment variable and no
+  # Helm value). Ordered absolute checker paths; omit the section to disable.
+  # Checks run before send-reply, edit-reply and send-file captions are
+  # delivered on Discord and Misskey. `.py` checks receive `--check <path>`;
+  # every other extension receives `<path>`.
+  # outboundLint:
+  #   checks:
+  #     - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
+  #     - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
+  #     - /home/air/.agents/skills/chinese-traditional-conversion/scripts/convert.py
+
 # ─── Web Dashboard ─────────────────────────────────────
 dashboard:
   enabled: false                    # Enable web dashboard (default: false); override with env DASHBOARD_ENABLED
