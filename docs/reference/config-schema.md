@@ -55,7 +55,7 @@
 | `metrics.path` | `METRICS_PATH` | `"/metrics"` | 度量指標端點路徑 |
 | `health.port` | `HEALTH_PORT` | `8080` | 健康檢查 HTTP 連接埠 |
 | `logging.level` | `LOG_LEVEL` | `"INFO"` | 系統日誌等級 (`DEBUG`、`INFO`、`WARN`、`ERROR`、`FATAL`) |
-| `skills.outboundLint.checks` | 無 | 未設定（停用） | 出站訊息檢查器的絕對路徑有序清單，僅能由 YAML 設定 |
+| `skills.outboundLint.checks` | `AGENT_OUTBOUND_LINT_CHECKS` | 未設定（停用） | 出站訊息檢查器的絕對路徑有序清單，可來自 YAML、環境變數或 Helm 值 `outboundLintChecks` |
 
 電子郵件平台的完整欄位與環境變數對照（`platforms.email.*` 與 `EMAIL_*`）請參閱 [電子郵件平台部署與維運](../admin/email-platform.md)。
 
@@ -63,6 +63,6 @@
 
 ## 出站訊息檢查
 
-`skills.outboundLint.checks` 只在 YAML 設定，沒有環境變數與 Helm 值。省略整個區段或 `checks` 鍵即停用。清單順序同時決定回報的結束碼與診斷區塊順序，所有檢查器仍並行執行。
+`skills.outboundLint.checks` 可以來自三個地方：YAML 設定檔、`AGENT_OUTBOUND_LINT_CHECKS` 環境變數（內容為絕對路徑的 JSON 陣列），以及 Helm 值 `outboundLintChecks`（由 chart 轉成同一個環境變數）。環境變數在 YAML 之後套用，因此環境變數或 Helm 值會覆寫 YAML 的內容。省略整個區段或 `checks` 鍵即停用，前提是沒有設定環境變數覆寫。清單順序同時決定回報的結束碼與診斷區塊順序，所有檢查器仍並行執行。環境變數的 JSON 格式錯誤，或內容不是陣列（`null` 除外）時，啟動會直接失敗並指名 `AGENT_OUTBOUND_LINT_CHECKS`，不會默默停用檢查。
 
 檢查器以空環境、無 shell 的方式啟動。路徑結尾為 `.py` 時傳入 `--check <payloadPath>`，其他副檔名一律傳入 `<payloadPath>`。檢查器本身需要絕對路徑的解譯器與工具路徑，因為子程序環境不帶 `PATH`。

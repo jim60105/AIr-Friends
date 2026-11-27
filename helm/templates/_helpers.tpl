@@ -60,3 +60,16 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Effective outbound-lint override: the native list rendered as JSON, else a raw
+AGENT_OUTBOUND_LINT_CHECKS value from the env map. Empty means "no override".
+Both channels set is rejected by secret.yaml so this helper never has to choose.
+*/}}
+{{- define "air-friends.outboundLintValue" -}}
+{{- if .Values.outboundLintChecks -}}
+{{- .Values.outboundLintChecks | toJson -}}
+{{- else -}}
+{{- .Values.env.AGENT_OUTBOUND_LINT_CHECKS | default "" -}}
+{{- end -}}
+{{- end }}

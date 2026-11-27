@@ -3390,16 +3390,28 @@ function outboundSkillsConfig(skillsYaml: string): string {
   return outboundBaseConfig + skillsYaml;
 }
 
+async function captureOutboundLoadError(dir: string): Promise<ConfigError> {
+  try {
+    await loadConfig(dir);
+  } catch (error) {
+    if (error instanceof ConfigError) return error;
+    throw error;
+  }
+  throw new Error("expected loadConfig to stop with a ConfigError");
+}
+
 test("outbound lint - omitted section and omitted checks are disabled", async () => {
-  await withTestConfig(outboundBaseConfig, async (dir) => {
-    assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);
-  });
-  await withTestConfig(
-    outboundSkillsConfig("skills:\n  sendFile:\n    enabled: false\n"),
-    async (dir) => {
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", undefined, async () => {
+    await withTestConfig(outboundBaseConfig, async (dir) => {
       assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);
-    },
-  );
+    });
+    await withTestConfig(
+      outboundSkillsConfig("skills:\n  sendFile:\n    enabled: false\n"),
+      async (dir) => {
+        assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);
+      },
+    );
+  });
 });
 
 test("outbound lint - absolute paths are preserved in configuration order without probing", async () => {
@@ -3415,8 +3427,10 @@ test("outbound lint - absolute paths are preserved in configuration order withou
     ...checks.map((check) => `      - "${check}"`),
     "",
   ].join("\n");
-  await withTestConfig(outboundSkillsConfig(yaml), async (dir) => {
-    assertEquals((await loadConfig(dir)).skills?.outboundLint?.checks, checks);
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", undefined, async () => {
+    await withTestConfig(outboundSkillsConfig(yaml), async (dir) => {
+      assertEquals((await loadConfig(dir)).skills?.outboundLint?.checks, checks);
+    });
   });
 });
 
@@ -3432,28 +3446,127 @@ test("outbound lint - invalid shapes fail with CONFIG_INVALID and a field contex
     'skills:\n  outboundLint:\n    checks:\n      - "/abs/ok.sh"\n      - "bad\\0check"\n',
   ];
 
-  for (const block of invalidBlocks) {
-    await withTestConfig(outboundSkillsConfig(block), async (dir) => {
-      let caught: ConfigError | undefined;
-      try {
-        await loadConfig(dir);
-      } catch (error) {
-        if (error instanceof ConfigError) caught = error;
-      }
-      if (caught === undefined) {
-        throw new Error(`expected ConfigError for block: ${JSON.stringify(block)}`);
-      }
-      assertEquals(caught.code, ErrorCode.CONFIG_INVALID);
-      const context = caught.context as Record<string, unknown>;
-      const sectionOnly = block.includes("outboundLint: null") ||
-        block.includes("outboundLint: [/abs/check.sh]");
-      assertEquals(
-        context.field,
-        sectionOnly ? "skills.outboundLint" : "skills.outboundLint.checks",
-      );
-      if (block.includes("bad")) {
-        assertEquals(context.index, 1);
-      }
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", undefined, async () => {
+    for (const block of invalidBlocks) {
+      await withTestConfig(outboundSkillsConfig(block), async (dir) => {
+        const caught = await captureOutboundLoadError(dir);
+        assertEquals(caught.code, ErrorCode.CONFIG_INVALID);
+        const context = caught.context as Record<string, unknown>;
+        const sectionOnly = block.includes("outboundLint: null") ||
+          block.includes("outboundLint: [/abs/check.sh]");
+        assertEquals(
+          context.field,
+          sectionOnly ? "skills.outboundLint" : "skills.outboundLint.checks",
+        );
+        if (block.includes("bad")) {
+          assertEquals(context.index, 1);
+        }
+      });
+    }
+  });
+});
+
+test("outbound lint - environment array applies when YAML omits the section", async () => {
+  const checks = ["/nonexistent/a.sh", "/nonexistent/b.py"];
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", JSON.stringify(checks), async () => {
+    await withTestConfig(outboundBaseConfig, async (dir) => {
+      assertEquals((await loadConfig(dir)).skills?.outboundLint?.checks, checks);
+    });
+  });
+});
+
+test("outbound lint - environment array wins over YAML checks", async () => {
+  const yaml = 'skills:\n  outboundLint:\n    checks:\n      - "/yaml/one.sh"\n';
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", '["/env/two.sh"]', async () => {
+    await withTestConfig(outboundSkillsConfig(yaml), async (dir) => {
+      assertEquals((await loadConfig(dir)).skills?.outboundLint?.checks, ["/env/two.sh"]);
+    });
+  });
+});
+
+test("outbound lint - malformed environment JSON fails startup naming the variable", async () => {
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", "[not json", async () => {
+    await withTestConfig(outboundBaseConfig, async (dir) => {
+      const error = await captureOutboundLoadError(dir);
+      assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+      const context = error.context as Record<string, unknown>;
+      assertEquals(context.field, "AGENT_OUTBOUND_LINT_CHECKS");
+      assertEquals(error.message.includes("AGENT_OUTBOUND_LINT_CHECKS"), true);
+    });
+  });
+});
+
+test("outbound lint - empty or null environment array keeps YAML-shaped validation errors", async () => {
+  for (const value of ["[]", "null"]) {
+    await withEnv("AGENT_OUTBOUND_LINT_CHECKS", value, async () => {
+      await withTestConfig(outboundBaseConfig, async (dir) => {
+        const error = await captureOutboundLoadError(dir);
+        assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+        const context = error.context as Record<string, unknown>;
+        assertEquals(context.field, "skills.outboundLint.checks");
+      });
     });
   }
+});
+
+test("outbound lint - relative environment element fails with its index", async () => {
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", '["relative/check.sh"]', async () => {
+    await withTestConfig(outboundBaseConfig, async (dir) => {
+      const error = await captureOutboundLoadError(dir);
+      assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+      const context = error.context as Record<string, unknown>;
+      assertEquals(context.field, "skills.outboundLint.checks");
+      assertEquals(context.index, 0);
+    });
+  });
+});
+
+test("outbound lint - non-mapping YAML skills parent fails against the environment variable", async () => {
+  for (const skills of ["skills: []\n", "skills: false\n"]) {
+    await withEnv("AGENT_OUTBOUND_LINT_CHECKS", '["/env/two.sh"]', async () => {
+      await withTestConfig(outboundSkillsConfig(skills), async (dir) => {
+        const error = await captureOutboundLoadError(dir);
+        assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+        const context = error.context as Record<string, unknown>;
+        assertEquals(context.field, "AGENT_OUTBOUND_LINT_CHECKS");
+      });
+    });
+  }
+});
+
+test("outbound lint - environment override does not repair a malformed outboundLint section", async () => {
+  for (
+    const block of [
+      "skills:\n  outboundLint: null\n",
+      "skills:\n  outboundLint: scalar\n",
+      "skills:\n  outboundLint: [/abs/check.sh]\n",
+    ]
+  ) {
+    await withEnv("AGENT_OUTBOUND_LINT_CHECKS", '["/env/two.sh"]', async () => {
+      await withTestConfig(outboundSkillsConfig(block), async (dir) => {
+        const error = await captureOutboundLoadError(dir);
+        assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+        const context = error.context as Record<string, unknown>;
+        assertEquals(context.field, "skills.outboundLint");
+      });
+    });
+  }
+});
+
+test("outbound lint - send-file environment defaults do not repair the skills parent first", async () => {
+  await withEnv("AGENT_OUTBOUND_LINT_CHECKS", '["/env/two.sh"]', async () => {
+    await withEnv("SKILL_SEND_FILE_ENABLED", "false", async () => {
+      await withTestConfig(outboundSkillsConfig("skills: false\n"), async (dir) => {
+        const error = await captureOutboundLoadError(dir);
+        assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+        const context = error.context as Record<string, unknown>;
+        assertEquals(context.field, "AGENT_OUTBOUND_LINT_CHECKS");
+      });
+      await withTestConfig(outboundSkillsConfig("skills: null\n"), async (dir) => {
+        const loaded = await loadConfig(dir);
+        assertEquals(loaded.skills?.outboundLint?.checks, ["/env/two.sh"]);
+        assertEquals(loaded.skills?.sendFile?.enabled, false);
+      });
+    });
+  });
 });

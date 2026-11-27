@@ -19,6 +19,11 @@ spec:
       labels:
         app: air-friends
         {{- include "air-friends.selectorLabels" . | nindent 8 }}
+      {{- $outboundLint := include "air-friends.outboundLintValue" . }}
+      {{- if $outboundLint }}
+      annotations:
+        checksum/outbound-lint: {{ $outboundLint | sha256sum | quote }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "air-friends.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.serviceAccount.automount }}

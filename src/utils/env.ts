@@ -1,5 +1,7 @@
 // src/utils/env.ts
 
+import { ConfigError, ErrorCode } from "../types/errors.ts";
+
 // Config-path constants for the two API-key environment overrides. Kept as
 // named constants so the mapping object references variables rather than
 // inlined secret-looking string literals.
@@ -139,6 +141,14 @@ export const ENV_MAPPINGS = {
   GIT_BACKUP_AUTH_PASSWORD: "gitBackup.authPassword",
 
   // Send-file skill settings
+  //
+  // Outbound message lint checkers (JSON array of absolute paths). Declared
+  // before the skills.sendFile entries on purpose: applyEnvOverrides iterates
+  // in declaration order, and the send-file setters repair non-mapping
+  // `skills` parents. This override must see the YAML shape first so it can
+  // reject or create the parent deterministically.
+  AGENT_OUTBOUND_LINT_CHECKS: "skills.outboundLint.checks",
+
   SKILL_SEND_FILE_ENABLED: "skills.sendFile.enabled",
   SKILL_SEND_FILE_MAX_SIZE_MB: "skills.sendFile.maxFileSizeMb",
   SKILL_SEND_FILE_ALLOWED_EXTENSIONS: "skills.sendFile.allowedExtensions",
@@ -249,6 +259,45 @@ export function setNestedProperty(
   current[parts[parts.length - 1]] = value;
 }
 
+function outboundLintEnvError(): ConfigError {
+  return new ConfigError(
+    ErrorCode.CONFIG_INVALID,
+    "AGENT_OUTBOUND_LINT_CHECKS must be a JSON array of absolute checker paths",
+    { field: "AGENT_OUTBOUND_LINT_CHECKS" },
+  );
+}
+
+/**
+ * Assign the parsed override without the generic setter's parent coercion.
+ * Never repairs a malformed `outboundLint` section: validateConfig owns that
+ * error, and silently replacing it would mask an operator mistake.
+ */
+function setOutboundLintChecks(config: Record<string, unknown>, checks: unknown): void {
+  let skills = config["skills"];
+  if (skills === undefined || skills === null) {
+    skills = {};
+    config["skills"] = skills;
+  } else if (typeof skills !== "object" || Array.isArray(skills)) {
+    throw new ConfigError(
+      ErrorCode.CONFIG_INVALID,
+      "AGENT_OUTBOUND_LINT_CHECKS cannot be applied: skills must be a mapping",
+      { field: "AGENT_OUTBOUND_LINT_CHECKS" },
+    );
+  }
+
+  const section = (skills as Record<string, unknown>)["outboundLint"];
+  if (section === undefined) {
+    (skills as Record<string, unknown>)["outboundLint"] = { checks };
+    return;
+  }
+  if (section === null || typeof section !== "object" || Array.isArray(section)) {
+    // Leave the malformed YAML section in place; validateConfig rejects it as
+    // skills.outboundLint instead of letting the override repair it.
+    return;
+  }
+  (section as Record<string, unknown>)["checks"] = checks;
+}
+
 /**
  * Apply environment variable overrides to config object
  */
@@ -256,6 +305,20 @@ export function applyEnvOverrides(config: Record<string, unknown>): void {
   for (const [envName, configPath] of Object.entries(ENV_MAPPINGS)) {
     const value = process.env[envName];
     if (value !== undefined && value !== "") {
+      if (envName === "AGENT_OUTBOUND_LINT_CHECKS") {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          throw outboundLintEnvError();
+        }
+        if (parsed !== null && !Array.isArray(parsed)) {
+          throw outboundLintEnvError();
+        }
+        setOutboundLintChecks(config, parsed);
+        continue;
+      }
+
       // Handle special cases for boolean/number conversion
       let parsedValue: unknown = value;
       if (
