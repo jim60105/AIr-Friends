@@ -8,9 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-
 - Optional outbound message linting. Operators list absolute checker paths in `skills.outboundLint.checks`, the `AGENT_OUTBOUND_LINT_CHECKS` JSON-array environment variable, or the Helm value `outboundLintChecks` (the environment or chart value wins over YAML). Every check runs concurrently on the agent's staged payload file before `send-reply`, `edit-reply` or a `send-file` caption is delivered on Discord and Misskey. Checks run without a shell, with an empty environment and one 5 s deadline. A rejection returns `SKILL_OUTBOUND_LINT_REJECTED` with bounded diagnostics, an execution failure returns `SKILL_OUTBOUND_LINT_UNAVAILABLE`, and an unusable staged path returns `SKILL_OUTBOUND_PAYLOAD_INVALID`. The three covered skill scripts keep the payload file after a failed response so the agent can revise it in the same turn.
+- Added collocation checks (verb–object, verb–noun part of speech, classifier–noun) to the `chinese-content-writing-guideline` linter and skill
+- Added a dialogue and quoted-speech section to `writing-style-guideline` covering one-word replies, polarity echo, and maxim-closing turns
 
+### Changed
+- Pruned the `agent-browser` skill to a single reference page and removed its bundled reference documents and shell templates
 ## [0.38.0] - 2026-11-14
 
 ### Changed

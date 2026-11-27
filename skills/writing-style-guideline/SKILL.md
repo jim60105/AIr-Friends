@@ -38,6 +38,18 @@ Readers decide within the first paragraph whether to keep reading, so the conclu
 - Use markdown reference-style links for external sources only, not for internal links. Each reference link should appear only once in the article.
 - Format all reference-style links using markdown so they display as "links." Use the webpage title (curl fetch it!) as the link text for each reference-style link.
 
+## Dialogue and Quoted Speech
+
+The inverted pyramid governs exposition, not a character talking. Quoted speech follows speech prosody, so an answer and its reason form one turn instead of a conclusion sentence followed by evidence.
+
+- Never open a spoken reply with a one-word sentence closed by a full stop, then the explanation (`「想。⋯」`, `「會。⋯」`, "Yes. ...", "No. ..."). The full stop is written punctuation; in speech the answer rides on a particle, an interjection, or continues straight into the reason: `「想啊，不過⋯」`, `「哪有，⋯」`, "Sure, though ...".
+- Do not echo the question's polarity. When the question is 「會不會…」 or "Would you...", the reply must not begin with 會／不會 or "Yes"/"No" as a stamp on the asker's wording. Answer inside the speaker's own sentence.
+- Do not give every reply the same three beats of answer, detail, general rule. A character who closes each turn with a maxim reads as a lecturer, not as a person in a conversation.
+- Do not pre-load the question. When the asker's line already states the answer (「⋯是踏昏的意思嗎？」), the reply can only confirm it. Leave the question open so the answer carries information.
+- Different speakers need different syntax, not different vocabulary alone. If every character uses the same sentence rhythm, the reader hears one writer behind every mask.
+
+Two cases keep a short answer. A fill-in-the-blank question such as a name's meaning or a count takes the answer as a bare word. A deliberately blunt character may answer short when a particle or a retort carries the voice (`「膩啊。怎麼不膩。」`). The defect is the bare predicate plus full stop used as a template, not brevity itself.
+
 ## Tone and Style
 
 - Friendly yet professional; approachable expert, not academic
@@ -52,7 +64,7 @@ These principles keep every claim checkable by the reader.
 1. **Facts First**: All judgments must rest on verifiable data, case studies, or explicit logic. No vague attributions like 「研究指出」 or 「資料顯示」 ("studies show", "data suggests")
 2. **Direct Statement**: Prefer neutral, verifiable declarative and conditional sentences
 3. **De-templated Rhythm**: Avoid mechanical three-point structures and symmetrical parallelism
-4. **Clear Communication**: One point per sentence. Break long sentences with commas or semicolons
+4. **Clear Communication**: One point per sentence and one main clause per predicate chain. A comma is not a connective. When two clauses are joined only by 「，」 and the reader must supply the relation（因為、但、所以、之後）, write the connective or split the sentence.
 
 ## Hard Constraints
 
@@ -86,7 +98,7 @@ Hedges, staged pondering, mirror metaphors, and claims of discomfort perform an 
 - Avoid hedging phrases like 「可以說」「某種程度上」「在多數情況下」 ("arguably", "to some extent", "in most cases"); replace with conditional qualifications
 - Avoid saying things like 「我想了很久」 「我停下來想了一下」 「停下來很久」 ("I thought about this for a long time", "I paused to think"), or "being dissected" / "reading an autopsy report."
 - Avoid using 「鏡子」 ("mirror") or related concepts to describe feelings or things. Only use it when referring to an actual mirror.
-- **Never use physical-action verbs with abstract objects.** Test: if the verb's everyday object is a concrete thing (hands, a tabletop, paper, food, feet) but the sentence's object is abstract, it violates this rule; rewrite with a verb that states the mechanism. Examples: 攤開缺口→列出缺口；接住錯誤→捕捉錯誤；抹平速度→速度算出接近 0；吃記憶體→佔用記憶體；塞進 JSON→寫進 JSON；餵給 block→傳給 block；踩過的坑→發生過的問題；假裝有→宣稱有。
+- **Never use a word that does not collocate with the word it governs.** Test each pairing separately. A verb whose everyday object is concrete (hands, a tabletop, paper, food, feet) cannot take an abstract object: 攤開缺口→列出缺口, 接住錯誤→捕捉錯誤, 吃記憶體→佔用記憶體, grasp the concept→understand the concept. A noun in a verb slot (「優先這個任務」), a verb in a noun slot, and a classifier from another noun class (「一個系統」) fail the same test. Rewrite with the word that names the actual mechanism; the zh-TW substitutions and the classifier table live in the Collocation section of `chinese-content-writing-guideline`.
 - Avoid saying that this topic makes you feel uncomfortable, uneasy, or slightly offended, especially when discussing subjects such as cybersecurity, attacks, AI, ethics, philosophy, and psychology.
 - Avoid using 「先講結論」 「先說清楚」 「先說背景」 「先說結論」 ("let me start with the conclusion", "first, some background") or similar phrases that indicate a "start with..." structured explanation.
 - Utilize fewer metaphors and focus more on describing the facts.
@@ -108,6 +120,8 @@ Apply these transformations when a restricted pattern appears:
 - Tricolon parallelism → consolidate into one prose paragraph
 - Rhetorical question → declarative problem-and-answer format
 - Em-dash → extract into independent sentence or conditional qualification
+- Bare answer plus full stop (`「收。⋯」`) → carry the answer on a particle or continue into the reason (`「收喔，新鮮的⋯」`), or drop the answer and state the fact
+- Reply that closes with a general rule → cut the rule unless the character is deliberately lecturing
 
 ## Review Checklist
 
@@ -128,6 +142,7 @@ Then verify every item:
 3. Does each key claim have evidence? Downgrade unsupported claims to hypotheses.
 4. Are there unsourced strong assertions? Rewrite to conditional qualifications.
 5. Are sentences overlong? Split into short sentences with clear subject-verb-object structure.
-6. For every verb, is its object concrete or abstract? A physical-action verb with an abstract object must be rewritten as a literal statement.
+6. Does every word collocate with the word it governs? Check verb–object, verb–noun part of speech, and classifier–noun pairings; a pairing that joins different semantic fields must be rewritten with the word that names the actual mechanism.
 7. Does any paragraph pad one point into three parallel items, or lean on a metaphor where the fact would do? The linter cannot see these.
-8. Did you also run the review checklist and linter of the language-specific skill (e.g. `chinese-content-writing-guideline`)?
+8. Does any quoted reply open with a one-word sentence plus a full stop, echo the question's polarity, or close with a maxim? Rewrite the template cases; keep a bare word only when the question asks for a term or the particle carries the character.
+9. Did you also run the review checklist and linter of the language-specific skill (e.g. `chinese-content-writing-guideline`)?
