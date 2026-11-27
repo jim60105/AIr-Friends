@@ -1133,7 +1133,9 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
 
   const admitted = await formatTriggerOnly(baseTokens + firstCharge, [boundaryEmoji]);
   assertStringIncludes(admitted.userMessage, firstRow);
-  assert(estimateTokens(emojiSectionFrom(admitted.userMessage)) <= firstCharge);
+  const firstOnlySection = prefix + firstFragment + "\n";
+  assertEquals(emojiSectionFrom(admitted.userMessage), firstOnlySection);
+  assert(estimateTokens(firstOnlySection) <= firstCharge);
 
   const omitted = await formatTriggerOnly(baseTokens + firstCharge - 1, [boundaryEmoji]);
   assertEquals(omitted.userMessage.includes("## Available Custom Emojis"), false);
@@ -1154,6 +1156,8 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
   ]);
   assertStringIncludes(onlyFirst.userMessage, firstRow);
   assertEquals(onlyFirst.userMessage.includes(secondRow), false);
+  assertEquals(emojiSectionFrom(onlyFirst.userMessage), firstOnlySection);
+  assert(estimateTokens(emojiSectionFrom(both.userMessage)) <= secondCharge);
 
   // A row starting another group carries the blank line and heading.
   const otherRow = renderedEmojiRow(fullOther, otherEmoji.useAsReaction);
@@ -1172,6 +1176,8 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
   assertStringIncludes(onlyFirstGroup.userMessage, firstRow);
   assertEquals(onlyFirstGroup.userMessage.includes(otherRow), false);
   assertEquals(onlyFirstGroup.userMessage.includes("### Other"), false);
+  assertEquals(emojiSectionFrom(onlyFirstGroup.userMessage), firstOnlySection);
+  assert(estimateTokens(emojiSectionFrom(bothGroups.userMessage)) <= otherCharge);
 
   // A group whose first row does not fit is skipped without an orphan heading;
   // a later, smaller group still fits the unchanged remaining budget.

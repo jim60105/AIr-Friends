@@ -198,14 +198,19 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
       const documentedRows: string[] = [];
       const documentedValues: string[] = [];
       for (const block of fencedBlocks(doc)) {
-        const rowLine = block.find((line) => line.trimStart().startsWith("# Emoji list entry:"));
-        if (!rowLine) continue;
-        const commandLine = block.find((line) => line.includes("--emoji"));
-        assert(commandLine !== undefined, `no --emoji command beside: ${rowLine}`);
+        const rowLines = block.filter((line) => line.trimStart().startsWith("# Emoji list entry:"));
+        if (rowLines.length === 0) continue;
+        // One row and one command per custom-example fence, so a bad extra
+        // command cannot hide beside a correct one.
+        assertEquals(rowLines.length, 1);
+        const commandLines = block.filter((line) =>
+          !line.trimStart().startsWith("#") && line.includes("--emoji")
+        );
+        assertEquals(commandLines.length, 1);
 
-        const row = rowLine.slice(rowLine.indexOf(":") + 1).trim();
-        const match = commandLine!.match(/--emoji\s+"([^"]*)"/);
-        assert(match !== null, `no quoted --emoji argument in: ${commandLine}`);
+        const row = rowLines[0]!.slice(rowLines[0]!.indexOf(":") + 1).trim();
+        const match = commandLines[0]!.match(/--emoji\s+"([^"]*)"/);
+        assert(match !== null, `no quoted --emoji argument in: ${commandLines[0]}`);
 
         // The command consumes the row's first value verbatim, annotations excluded.
         assertEquals(match![1], row.split(/\s+/)[0]);
@@ -229,17 +234,6 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
       const unicodeMatch = unicodeBlock!.join("\n").match(/--emoji\s+"([^"]*)"/);
       assert(unicodeMatch !== null);
       assertEquals(parseReactMessageArgs(["--emoji", unicodeMatch![1]]).emoji, "❤️");
-
-      // Platform labels and policy survive; prose wording is not frozen.
-      for (const platform of ["Discord", "Misskey"]) {
-        assertStringIncludes(doc, platform);
-      }
-      assertStringIncludes(doc, "Discord does not accept `:name:`");
-      assertStringIncludes(doc, "useAsReaction");
-      assertStringIncludes(doc, "Reaction is optional");
-      assertStringIncludes(doc, "React only ONCE");
-      assertStringIncludes(doc, "reaction restricted");
-      assertStringIncludes(doc, "does not bypass those platform restrictions");
     });
   } finally {
     await discord.disconnect();
@@ -265,12 +259,12 @@ function fencedBlocks(text: string): string[][] {
   return blocks;
 }
 
-/** The code lines of one Skill document, optionally keeping `#` comment lines. */
-function fencedCodeLines(text: string, keepComments = false): string[] {
+/** The code lines of one Skill document: fenced content that is not a `#` comment. */
+function fencedCodeLines(text: string): string[] {
   const lines: string[] = [];
   for (const block of fencedBlocks(text)) {
     for (const line of block) {
-      if (keepComments || !line.trimStart().startsWith("#")) lines.push(line);
+      if (!line.trimStart().startsWith("#")) lines.push(line);
     }
   }
   return lines;

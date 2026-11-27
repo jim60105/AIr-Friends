@@ -1315,7 +1315,7 @@ const DISCORD_REACTION_KEY = /^[A-Za-z0-9_]+:\d+$/;
 
 /** One shared legend for both reply and spontaneous prompt paths. */
 const EMOJI_LEGEND =
-  "Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, copy everything after `| text:` when present. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.";
+  "Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, copy the value after the full ` | text: ` separator when present, preserving its whitespace. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.";
 
 /**
  * Render one compact catalog row: the exact reaction value first, then any

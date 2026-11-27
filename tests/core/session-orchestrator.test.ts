@@ -1239,11 +1239,14 @@ async function createTestableOrchestrator(
     agentType?: AgentType;
     /** Effective session mode; defaults to the fixture's restricted (`false`) mode. */
     yolo?: boolean;
+    /** Reply-token limit; defaults to the fixture's 20,000. */
+    tokenLimit?: number;
     /** Override the workspace manager (barriers around workspace creation). */
     workspaceManager?: WorkspaceManager;
   },
 ) {
   const config = createTestConfig(tempDir);
+  config.agent.tokenLimit = options?.tokenLimit ?? config.agent.tokenLimit;
   config.agent.defaultAgentType = options?.agentType ?? "opencode";
   if (options?.skillApi !== false) {
     config.skillApi = {
@@ -4223,8 +4226,13 @@ test("SessionOrchestrator - processMessage dry run cleans tmp without creating c
 
 test("SessionOrchestrator - spontaneous custom emoji catalog renders in the bundled prompt", async () => {
   const tempDir = await makeTempDir();
+  let sessionRegistry: SessionRegistry | undefined;
   try {
-    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
+    // A reply budget far below the catalog charge proves the spontaneous path
+    // never applies the reply cutoff.
+    const created = await createTestableOrchestrator(tempDir, { tokenLimit: 10 });
+    const { orchestrator, config } = created;
+    sessionRegistry = created.sessionRegistry;
     config.agent.systemPromptPath = resolve(
       import.meta.dirname ?? ".",
       "../../prompts/system_reply.md",
@@ -4322,9 +4330,8 @@ test("SessionOrchestrator - spontaneous custom emoji catalog renders in the bund
     assertStringIncludes(emptyPrompt, "## Spontaneous Post Workflow");
     assertEquals(emptyPrompt.includes("## Available Custom Emojis"), false);
     assertEquals(emptyPrompt.includes("Pick only listed custom emoji"), false);
-
-    sessionRegistry.stop();
   } finally {
+    sessionRegistry?.stop();
     await fsp.rm(tempDir, { recursive: true });
   }
 });
