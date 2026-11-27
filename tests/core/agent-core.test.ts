@@ -13,6 +13,7 @@ import type {
   ReplyResult,
 } from "../../src/types/platform.ts";
 import fsp from "node:fs/promises";
+import fs from "node:fs";
 import { test } from "bun:test";
 import { makeTempDir } from "../../src/utils/fs-compat.ts";
 
@@ -426,15 +427,26 @@ test("AgentCore - accepts an outbound lint check list without sorting it", async
     await fsp.mkdir(`${tempDir}/prompts`, { recursive: true });
     await fsp.writeFile(`${tempDir}/prompts/system_reply.md`, "You are a helpful assistant.");
 
+    const sentinel = `${tempDir}/checker-ran`;
+    const check = `${tempDir}/check.sh`;
+    await fsp.writeFile(check, `#!/bin/sh\n: > '${sentinel}'\n`, { mode: 0o755 });
+
     const config = createTestConfig(tempDir);
     config.skills = {
       outboundLint: {
-        checks: ["/nonexistent/z.sh", "/nonexistent/a.py"],
+        checks: [check, "/nonexistent/a.py"],
       },
     };
     const agentCore = new AgentCore(config);
     assertExists(agentCore);
+    // Composition must not execute a checker.
+    assertEquals(fs.existsSync(sentinel), false);
     await agentCore.shutdown();
+
+    const withoutChecks = createTestConfig(tempDir);
+    const disabled = new AgentCore(withoutChecks);
+    assertExists(disabled);
+    await disabled.shutdown();
   } finally {
     await fsp.rm(tempDir, { recursive: true });
   }

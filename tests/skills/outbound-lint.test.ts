@@ -344,7 +344,8 @@ test("outbound lint - deadline settles a check whose helper holds a pipe open", 
 test("outbound lint - a sleeping check is killed at the deadline", async () => {
   const root = makeFixtureRoot();
   try {
-    const check = writeCheck(root, "sleep.sh", "/usr/bin/sleep 30");
+    const pidFile = join(root, "check.pid");
+    const check = writeCheck(root, "sleep.sh", `echo $$ > '${pidFile}'\n/usr/bin/sleep 30`);
     const started = Date.now();
     const result = await createOutboundLint([check], root).run({ raw: "x" });
     const elapsed = Date.now() - started;
@@ -354,6 +355,15 @@ test("outbound lint - a sleeping check is killed at the deadline", async () => {
     assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
     assertEquals("data" in result.result, false);
     assertEquals(elapsed >= 4500 && elapsed < 8000, true, `elapsed=${elapsed}`);
+
+    const pid = Number(read(pidFile).trim());
+    let stillAlive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    assertEquals(stillAlive, false, `checker ${pid} survived SIGKILL`);
   } finally {
     removePathSync(root);
   }
