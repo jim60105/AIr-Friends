@@ -2015,6 +2015,13 @@ export class SessionOrchestrator {
               if (retryResponse.stopReason === "end_turn") {
                 const afterRetry = await this.emailResponseFor(emailSession);
                 if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+                // Snapshot once more after the await: a receipt that settles
+                // during accounting must decide and be audited consistently.
+                receipts = this.chatReceipts(emailSession);
+                replySent = receipts.replySent;
+                reactionSent = receipts.reactionSent;
+                fileSent = receipts.fileSent;
+                hasResponded = replySent || fileSent;
                 if (afterRetry.unknown) {
                   emailWorkUncertain = true;
                   break;

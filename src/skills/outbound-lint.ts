@@ -456,31 +456,38 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     finding: RecognizedFinding & { readonly text: string; readonly state: CheckState };
     header: string;
   }> = [];
-  // Reserve every checker's location and rule before spending bytes on fix,
-  // detail, or later output. A long escape-heavy fix is clipped against the
-  // COMPLETE serialized result rather than the header line alone.
+  // Phase 1: reserve every checker's location and rule. A later bare header
+  // must never be crowded out by an earlier finding's fix.
   for (const finding of primaries) {
     const base = headerFor(finding, undefined);
     if (!fits([...selected.map((entry) => entry.header), base].join("\n"))) {
       lost = true;
       continue;
     }
-    let header = base;
-    if (finding.fix !== undefined) {
-      const complete = headerFor(finding, finding.fix);
-      if (fits([...selected.map((entry) => entry.header), complete].join("\n"))) {
-        header = complete;
-      } else {
-        const clipped = clipToFit(finding.fix, (candidate) =>
-          fits([
-            ...selected.map((entry) => entry.header),
-            headerFor(finding, candidate.length === 0 ? undefined : candidate),
-          ].join("\n")));
-        header = headerFor(finding, clipped.text.length === 0 ? undefined : clipped.text);
-        lost = true;
-      }
+    selected.push({ finding, header: base });
+  }
+  // Phase 2: allocate fixes against the complete selected header set, so the
+  // fix budget is the bytes left after every bare finding is reserved.
+  for (const [index, entry] of selected.entries()) {
+    if (entry.finding.fix === undefined) continue;
+    const replaceHeader = (fix: string | undefined): string[] =>
+      selected.map((current, position) =>
+        position === index ? headerFor(entry.finding, fix) : current.header
+      );
+    if (fits(replaceHeader(entry.finding.fix).join("\n"))) {
+      entry.header = headerFor(entry.finding, entry.finding.fix);
+    } else {
+      const clipped = clipToFit(
+        entry.finding.fix,
+        (candidate) =>
+          fits(replaceHeader(candidate.length === 0 ? undefined : candidate).join("\n")),
+      );
+      entry.header = headerFor(
+        entry.finding,
+        clipped.text.length === 0 ? undefined : clipped.text,
+      );
+      lost = true;
     }
-    selected.push({ finding, header });
   }
   const lines: string[] = selected.map((entry) => entry.header);
   for (let index = 0; index < selected.length; index++) {
@@ -514,11 +521,34 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     const rawLines = remainingRawLines(state, renderedByState.get(state) ?? new Set());
     if (rawLines.length === 0) continue;
     const label = `[${clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text}]`;
-    if (fits([...lines, label].join("\n"))) lines.push(label);
-    else lost = true;
-    for (const raw of rawLines) {
-      if (fits([...lines, raw].join("\n"))) lines.push(raw);
-      else lost = true;
+    const first = rawLines[0];
+    let firstLine: string | undefined;
+    if (fits([...lines, label, first].join("\n"))) {
+      firstLine = first;
+    } else {
+      const clipped = clipToFit(
+        first,
+        (candidate) => fits([...lines, label, candidate].join("\n")),
+      );
+      if (clipped.text.length > 0) {
+        firstLine = clipped.text;
+        lost = true;
+      }
+    }
+    if (firstLine === undefined) {
+      lost = true;
+      continue;
+    }
+    lines.push(label, firstLine);
+    for (const raw of rawLines.slice(1)) {
+      if (fits([...lines, raw].join("\n"))) {
+        lines.push(raw);
+        continue;
+      }
+      const clipped = clipToFit(raw, (candidate) => fits([...lines, candidate].join("\n")));
+      if (clipped.text.length > 0) lines.push(clipped.text);
+      lost = true;
+      break;
     }
   }
 

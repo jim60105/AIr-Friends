@@ -964,7 +964,7 @@ test("outbound lint - clips a control-byte fix without dropping a later header",
   try {
     const payload = join(root, "payload.md");
     fs.writeFileSync(payload, "draft");
-    const fix = `FIX${'"\\\\'.repeat(80)}${"\x01".repeat(160)}`;
+    const fix = `FIX${"\x01".repeat(160)}${'"\\\\'.repeat(80)}`;
     const first = writeCheck(
       root,
       "first.sh",
