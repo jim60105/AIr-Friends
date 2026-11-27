@@ -48,6 +48,7 @@ import { ContextAssembler } from "@core/context-assembler.ts";
 import { observeTrustedSkillsRoot, resolveTrustedSkillsRoot } from "@core/skills-root.ts";
 import { MemoryStore } from "@core/memory-store.ts";
 import { SessionOrchestrator } from "@core/session-orchestrator.ts";
+import { ReplyDispatcher } from "@core/reply-dispatcher.ts";
 import { WorkspaceManager } from "@core/workspace-manager.ts";
 import { createAgentConfig } from "@acp/agent-factory.ts";
 import { SkillAPIServer } from "../../../src/skill-api/server.ts";
@@ -105,6 +106,13 @@ interface LedgerCall {
   payload: unknown[];
 }
 
+interface LedgerBehavior {
+  /** The reply adapter's settlement. "throw" is a lost transport after dispatch. */
+  reply?: "success" | "failure" | "throw";
+  /** The file adapter's settlement. "partial" reports one delivered message id. */
+  file?: "success" | "partial" | "failure";
+}
+
 class LedgerAdapter extends PlatformAdapter {
   readonly platform: Platform = "discord";
   readonly capabilities: PlatformCapabilities = {
@@ -116,6 +124,10 @@ class LedgerAdapter extends PlatformAdapter {
     maxMessageLength: 2000,
   };
   readonly calls: LedgerCall[] = [];
+
+  constructor(private readonly behavior: LedgerBehavior = {}) {
+    super();
+  }
 
   #record(method: string, payload: unknown[]): void {
     this.calls.push({ method, payload });
@@ -147,6 +159,12 @@ class LedgerAdapter extends PlatformAdapter {
   }
   sendReply(_channelId: string, content: string, options?: ReplyOptions): Promise<ReplyResult> {
     this.#record("sendReply", [content, options?.replyToMessageId ?? null]);
+    if (this.behavior.reply === "throw") {
+      return Promise.reject(new Error("ambiguous platform transport failure"));
+    }
+    if (this.behavior.reply === "failure") {
+      return Promise.resolve({ success: false, error: "platform transport lost" });
+    }
     return Promise.resolve({ success: true, messageId: `mock-reply-${this.count("sendReply")}` });
   }
   sendFile(
@@ -155,6 +173,17 @@ class LedgerAdapter extends PlatformAdapter {
     _options?: SendFileOptions,
   ): Promise<SendFileResult> {
     this.#record("sendFile", files.map((f) => f.fileName));
+    if (this.behavior.file === "partial") {
+      return Promise.resolve({
+        success: false,
+        error: "one attachment reached the platform, one failed",
+        messageId: "mock-file-1",
+        messageIds: ["mock-file-1"],
+      });
+    }
+    if (this.behavior.file === "failure") {
+      return Promise.resolve({ success: false, error: "platform file transport lost" });
+    }
     return Promise.resolve({
       success: true,
       messageId: "mock-file-1",
@@ -371,6 +400,10 @@ class MockSwapOrchestrator extends SessionOrchestrator {
    * per-spawn tier disconnects when the run ends, nulling the client before
    * assertions run, so the buffer must be captured at teardown-entry too. */
   readonly disconnectedRejections: string[] = [];
+  /** Harness-only settlement hook: runs AFTER the real prompt resolved (or
+   * rejected), so a scenario can model a crash fence or a lost transport once
+   * the prompt's scripted adapter attempt has already happened. */
+  afterPrompt?: (sessionId: string, promptText: string) => void | Promise<void>;
 
   protected override createConnector(options: AgentConnectorOptions): AgentConnector {
     // Pre-swap snapshot of the orchestrator-composed (factory) posture: the
@@ -390,13 +423,14 @@ class MockSwapOrchestrator extends SessionOrchestrator {
   wrapPromptRecording(connector: AgentConnector): AgentConnector {
     this.connectors.push(connector);
     const originalPrompt = connector.prompt.bind(connector);
-    connector.prompt = (sessionId, content) => {
-      this.promptTexts.push(
-        typeof content === "string"
-          ? content
-          : content.map((block) => ("text" in block ? block.text : "") ?? "").join("\n"),
-      );
-      return originalPrompt(sessionId, content);
+    connector.prompt = async (sessionId, content) => {
+      const promptText = typeof content === "string"
+        ? content
+        : content.map((block) => ("text" in block ? block.text : "") ?? "").join("\n");
+      this.promptTexts.push(promptText);
+      const response = await originalPrompt(sessionId, content);
+      await this.afterPrompt?.(sessionId, promptText);
+      return response;
     };
     const originalDisconnect = connector.disconnect.bind(connector);
     connector.disconnect = () => {
@@ -517,6 +551,7 @@ async function createHarness(params: {
    */
   installExternalSkill?: boolean;
   outboundLint?: OutboundLint;
+  ledgerBehavior?: LedgerBehavior;
 }): Promise<Harness> {
   const shared = params.shape === "pooled";
   const tempDir = await makeTempDir({ prefix: `omp-handoff-${params.name}-` });
@@ -594,7 +629,7 @@ async function createHarness(params: {
   );
 
   const port = await probeEphemeralPort();
-  const ledger = new LedgerAdapter();
+  const ledger = new LedgerAdapter(params.ledgerBehavior);
   const memoryStore = new MemoryStore(workspaceManager, {});
   const skillRegistry = new SkillRegistry(
     memoryStore,
@@ -1118,16 +1153,17 @@ async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<v
   });
   try {
     const env: Record<string, string> = shape === "per-spawn" ? { SESSION_ID: "@SESSION_ID" } : {};
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
     const replyArgs = [
       "--session-id",
       "@SESSION_ID",
       "--message-file",
-      "@STAGING_DIR/reply.md",
+      draftArg,
     ];
     scriptSteps(h, [
       {
         stagePayload: {
-          file: "@STAGING_DIR/reply.md",
+          file: draftArg,
           content: "SYNTHETIC_LINT_BAD draft that must not reach the platform",
         },
         invocations: [
@@ -1142,7 +1178,7 @@ async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<v
       },
       {
         stagePayload: {
-          file: "@STAGING_DIR/reply.md",
+          file: draftArg,
           content: "corrected reply after the checker finding",
         },
         invocations: [
@@ -1176,6 +1212,8 @@ async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<v
     assert(!retryText.includes("# Send File Skill"), "no file document");
     assert(!retryText.includes("SYNTHETIC_LINT_BAD"));
     assert(!retryText.includes("fixture-lint"));
+    assert(!retryText.includes(LINT_DRAFT_FILE), "request-supplied filename stays out of guidance");
+    assertStringIncludes(retryText, "/reply.md");
 
     assertEquals(result.success, true, JSON.stringify(state));
     assertEquals(result.replySent, true);
@@ -1195,6 +1233,638 @@ async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<v
   } finally {
     await teardownHarness(h);
     await fsp.rm(checkerDir, { recursive: true }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2.2 outbound-lint recovery matrix (both spawn shapes + per-session receipt
+// isolation). Every scenario uses a REAL checker through the real script →
+// server → handler chain and counts prompts/adapter calls from the fixtures.
+// ---------------------------------------------------------------------------
+
+/** The one synthetic draft marker every checker here rejects. */
+const LINT_MARKER = "SYNTHETIC_LINT_BAD";
+/** A request-supplied payload filename the corrective prompt must NOT copy. */
+const LINT_DRAFT_FILE = "draft-secret-name.md";
+
+async function createHandoffLint(
+  prefix: string,
+): Promise<{ lint: OutboundLint; cleanup: () => Promise<void> }> {
+  const dir = await makeTempDir({ prefix: `handoff-lint-${prefix}-` });
+  const checker = join(dir, "check.sh");
+  fs.writeFileSync(
+    checker,
+    "#!/bin/sh\n" +
+      `if /usr/bin/grep -q '${LINT_MARKER}' "$1"; then\n` +
+      "  /usr/bin/printf '%s:1:1: ERROR [fixture-lint] synthetic-rule " +
+      '[fix→remove the synthetic marker]\\n\' "$1" >&2\n' +
+      "  exit 1\n" +
+      "fi\n" +
+      "exit 0\n",
+    { mode: 0o755 },
+  );
+  return {
+    lint: createOutboundLint([checker], dir),
+    cleanup: async () => {
+      await fsp.rm(dir, { recursive: true }).catch(() => {});
+    },
+  };
+}
+
+/** Scripted real skill invocations in the selected spawn shape. */
+function lintEnv(shape: "per-spawn" | "pooled"): Record<string, string> {
+  return shape === "per-spawn" ? { SESSION_ID: "@SESSION_ID" } : {};
+}
+
+/**
+ * Register a second live session on the SAME channel. Its receipts model the
+ * sibling work that must never be read as the subject's own outcome.
+ */
+async function registerSibling(
+  h: Harness,
+  receipts: { reactionSent?: boolean; replySent?: boolean },
+): Promise<string> {
+  const event: NormalizedEvent = {
+    ...h.event,
+    messageId: `msg_sibling_${crypto.randomUUID()}`,
+    content: "sibling probe",
+  };
+  const workspace = await h.workspaceManager.getOrCreateWorkspace(event);
+  const siblingId = h.sessionRegistry.register({
+    platform: "discord",
+    channelId: event.channelId,
+    userId: event.userId,
+    guildId: event.guildId,
+    isDm: event.isDm,
+    workspace,
+    platformAdapter: h.ledger,
+    triggerEvent: event,
+    agentWorkspacePath: join(h.tempDir, "agent-workspace"),
+  });
+  const sibling = h.sessionRegistry.get(siblingId);
+  assert(sibling, "the sibling session registered");
+  if (receipts.reactionSent === true) sibling.reactionSent = true;
+  if (receipts.replySent === true) sibling.replySent = true;
+  return siblingId;
+}
+
+/** The subject session, excluding a pre-registered sibling. */
+function subjectExcluding(
+  h: Harness,
+  siblingId: string,
+): NonNullable<ReturnType<SessionRegistry["get"]>> {
+  const subjectId = h.sessionRegistry.registered.find((id) => id !== siblingId);
+  assert(subjectId, "the orchestrator registered a subject session");
+  const subject = h.sessionRegistry.observed.get(subjectId);
+  assert(subject, "the subject session was observed during the run");
+  return subject;
+}
+
+/**
+ * Text-only rejection: no reaction, so the exceptional correction is NOT armed
+ * and exactly one ORDINARY retry follows; that retry delivers a corrected text.
+ */
+async function runOutboundLintTextDispatch(shape: "per-spawn" | "pooled"): Promise<void> {
+  const fixture = await createHandoffLint(`text-${shape}`);
+  const h = await createHarness({
+    name: `lint-text-${shape}`,
+    agentType: "omp",
+    shape,
+    outboundLint: fixture.lint,
+  });
+  try {
+    const env = lintEnv(shape);
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    const replyArgs = ["--session-id", "@SESSION_ID", "--message-file", draftArg];
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} rejected text draft` },
+        invocations: [{
+          script: scriptUrl("send-reply"),
+          argv: replyArgs,
+          cwd: h.workspacePath,
+          env,
+        }],
+      },
+      {
+        stagePayload: { file: draftArg, content: "corrected text after ordinary retry" },
+        invocations: [{
+          script: scriptUrl("send-reply"),
+          argv: replyArgs,
+          cwd: h.workspacePath,
+          env,
+        }],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = h.sessionRegistry.subject(0);
+    assert(subject, "subject observed");
+    assertEquals(h.orchestrator.promptTexts.length, 2, "one ordinary retry only");
+    const retry = h.orchestrator.promptTexts[1] ?? "";
+    assert(
+      !retry.includes("outbound message checker BEFORE delivery"),
+      "not the lint-specific prompt",
+    );
+    assertStringIncludes(retry, "Send Reply Skill");
+    assert(!retry.includes(LINT_MARKER));
+    assert(!retry.includes("fixture-lint"));
+    assert(!retry.includes(LINT_DRAFT_FILE), "request-supplied filename stays out of guidance");
+    assertEquals(result.success, true);
+    assertEquals(result.replySent, true);
+    assertEquals(result.reactionSent, false);
+    assertEquals(h.ledger.count("addReaction"), 0);
+    assertEquals(h.ledger.count("sendReply"), 1, "the retried corrected text is the only delivery");
+    assertEquals(h.ledger.calls[0].payload[0], "corrected text after ordinary retry");
+    assertEquals(subject.outboundReplyLintRejected, true);
+    assertEquals(subject.replyCount, 1, "the rejection did not consume the reply quota");
+    assertEquals(subject.lastSentMessageId, "mock-reply-1");
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/**
+ * The exceptional correction resolves on a FILE delivery, including a partial
+ * platform result that reports one delivered message id. No extra prompt.
+ */
+async function runOutboundLintFileDelivery(
+  shape: "per-spawn" | "pooled",
+  partial: boolean,
+): Promise<void> {
+  const fixture = await createHandoffLint(`file-${shape}-${partial ? "partial" : "full"}`);
+  const h = await createHarness({
+    name: `lint-file-${shape}-${partial ? "partial" : "full"}`,
+    agentType: "omp",
+    shape,
+    outboundLint: fixture.lint,
+    ...(partial ? { ledgerBehavior: { file: "partial" as const } } : {}),
+  });
+  try {
+    const env = lintEnv(shape);
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} rejected before file delivery` },
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+      {
+        stagePayload: { file: "@STAGING_DIR/artifact.txt", content: "delivered artifact" },
+        invocations: [
+          {
+            script: scriptUrl("send-file"),
+            argv: ["--session-id", "@SESSION_ID", "--file-paths", "@STAGING_DIR/artifact.txt"],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = h.sessionRegistry.subject(0);
+    assert(subject, "subject observed");
+    assertEquals(
+      h.orchestrator.promptTexts.length,
+      2,
+      "correction resolves after the file delivery",
+    );
+    assertStringIncludes(
+      h.orchestrator.promptTexts[1] ?? "",
+      "outbound message checker BEFORE delivery",
+    );
+    assertEquals(result.success, true);
+    assertEquals(result.fileSent, true);
+    assertEquals(result.replySent, false);
+    assertEquals(result.reactionSent, true);
+    assertEquals(h.ledger.count("sendFile"), 1);
+    assertEquals(h.ledger.count("sendReply"), 0);
+    assertEquals(subject.fileSent, true);
+    assertEquals(subject.lastFileMessageId, "mock-file-1");
+    assertEquals(subject.replyCount, 0, "file delivery never spends the text quota");
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/**
+ * A PRIOR dispatch attempt (settled as a transport failure) suppresses the
+ * exceptional correction even though a later text dispatch is lint-rejected.
+ */
+async function runOutboundLintPriorDispatch(shape: "per-spawn" | "pooled"): Promise<void> {
+  const fixture = await createHandoffLint(`prior-${shape}`);
+  const h = await createHarness({
+    name: `lint-prior-${shape}`,
+    agentType: "omp",
+    shape,
+    outboundLint: fixture.lint,
+    ledgerBehavior: { reply: "failure" },
+  });
+  try {
+    const env = lintEnv(shape);
+    scriptSteps(h, [
+      {
+        stagePayload: [
+          { file: "@STAGING_DIR/good.md", content: "text that reaches the adapter" },
+          {
+            file: "@STAGING_DIR/rejected.md",
+            content: `${LINT_MARKER} rejected after an earlier ambiguous dispatch`,
+          },
+        ],
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", "@STAGING_DIR/good.md"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", "@STAGING_DIR/rejected.md"],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = h.sessionRegistry.subject(0);
+    assert(subject, "subject observed");
+    assertEquals(h.orchestrator.promptTexts.length, 1, "no correction, no ordinary retry");
+    // A reaction beside an unresolved rejection is not a successful turn; the
+    // prior dispatch attempt suppresses both the exceptional and ordinary retry.
+    assertEquals(result.success, false);
+    assertEquals(result.replySent, false);
+    assertEquals(result.reactionSent, true);
+    assertEquals(subject.outboundReplyDispatchStarted, true);
+    assertEquals(subject.outboundReplyLintRejected, true);
+    assertEquals(subject.replyCount, 0);
+    assertEquals(subject.lastSentMessageId, undefined);
+    assertEquals(
+      h.ledger.count("sendReply"),
+      1,
+      "only the prior ambiguous attempt reached the adapter",
+    );
+    assertEquals(h.ledger.count("addReaction"), 1);
+
+    const dispatcher = new ReplyDispatcher();
+    const fallback = await dispatcher.dispatchErrorIfNeeded(
+      h.ledger,
+      h.event.channelId,
+      result,
+      h.event.messageId,
+    );
+    assertEquals(fallback, false);
+    assertEquals(h.ledger.count("sendReply"), 1, "a real reaction receipt suppresses the fallback");
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/**
+ * Both spawn shapes: the corrective prompt itself is lost AFTER its adapter
+ * attempt. The reaction receipt remains authoritative; no fallback is added.
+ */
+async function runOutboundLintCorrectionFailure(shape: "per-spawn" | "pooled"): Promise<void> {
+  const fixture = await createHandoffLint(`failure-${shape}`);
+  const h = await createHarness({
+    name: `lint-failure-${shape}`,
+    agentType: "omp",
+    shape,
+    outboundLint: fixture.lint,
+    ledgerBehavior: { reply: "throw" },
+  });
+  try {
+    h.orchestrator.afterPrompt = (_sessionId, promptText) => {
+      if (promptText.includes("outbound message checker BEFORE delivery")) {
+        throw new Error("lost transport after the corrective adapter attempt");
+      }
+    };
+    const env = lintEnv(shape);
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} rejected first draft` },
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+      {
+        stagePayload: { file: draftArg, content: "corrected text whose delivery is lost" },
+        invocations: [
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = h.sessionRegistry.subject(0);
+    assert(subject, "subject observed");
+    assertEquals(h.orchestrator.promptTexts.length, 2, "one correction only");
+    assertEquals(result.success, false);
+    assertEquals(result.replySent, false);
+    assertEquals(result.reactionSent, true);
+    assertEquals(subject.reactionSent, true);
+    assertEquals(subject.replySent, false);
+    assertEquals(
+      h.ledger.count("sendReply"),
+      1,
+      "the ambiguous correction attempt reached the adapter",
+    );
+    assertEquals(h.ledger.count("addReaction"), 1);
+
+    const dispatcher = new ReplyDispatcher();
+    const fallback = await dispatcher.dispatchErrorIfNeeded(
+      h.ledger,
+      h.event.channelId,
+      result,
+      h.event.messageId,
+    );
+    assertEquals(fallback, false);
+    assertEquals(h.ledger.count("sendReply"), 1, "no fallback after the lost corrective turn");
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/** A sibling reaction must neither arm correction nor satisfy the subject. */
+async function runSiblingReactionIsolation(): Promise<void> {
+  const fixture = await createHandoffLint("sibling-reaction");
+  const h = await createHarness({
+    name: "lint-sibling-reaction",
+    agentType: "omp",
+    shape: "per-spawn",
+    outboundLint: fixture.lint,
+  });
+  try {
+    const siblingId = await registerSibling(h, { reactionSent: true });
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    const env = lintEnv("per-spawn");
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} subject text-only rejection` },
+        invocations: [
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+      {
+        stagePayload: { file: draftArg, content: "subject text after the ordinary retry" },
+        invocations: [
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = subjectExcluding(h, siblingId);
+    assertEquals(
+      h.orchestrator.promptTexts.length,
+      2,
+      "sibling reaction neither armed nor delivered",
+    );
+    assert(
+      !(h.orchestrator.promptTexts[1] ?? "").includes("outbound message checker BEFORE delivery"),
+      "the retry stays ordinary",
+    );
+    assertEquals(result.success, true);
+    assertEquals(result.replySent, true);
+    assertEquals(result.reactionSent, false);
+    assertEquals(subject.reactionSent, false);
+    assertEquals(subject.replySent, true);
+    const sibling = h.sessionRegistry.get(siblingId);
+    assert(sibling, "sibling remains registered");
+    assertEquals(sibling.reactionSent, true);
+    assertEquals(h.ledger.count("sendReply"), 1);
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/** A sibling text receipt must not suppress the subject's own correction. */
+async function runSiblingReplyIsolation(): Promise<void> {
+  const fixture = await createHandoffLint("sibling-reply");
+  const h = await createHarness({
+    name: "lint-sibling-reply",
+    agentType: "omp",
+    shape: "per-spawn",
+    outboundLint: fixture.lint,
+  });
+  try {
+    const siblingId = await registerSibling(h, { replySent: true });
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    const env = lintEnv("per-spawn");
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} subject rejected draft` },
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+      {
+        stagePayload: { file: draftArg, content: "subject corrected after its own rejection" },
+        invocations: [
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = subjectExcluding(h, siblingId);
+    assertEquals(h.orchestrator.promptTexts.length, 2, "the subject's correction still runs");
+    assertStringIncludes(
+      h.orchestrator.promptTexts[1] ?? "",
+      "outbound message checker BEFORE delivery",
+    );
+    assertEquals(result.success, true);
+    assertEquals(result.replySent, true);
+    assertEquals(subject.replySent, true);
+    assertEquals(subject.replyCount, 1);
+    const sibling = h.sessionRegistry.get(siblingId);
+    assert(sibling, "sibling remains registered");
+    assertEquals(sibling.replySent, true);
+    assertEquals(h.ledger.count("sendReply"), 1);
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/**
+ * Fenced synthetic end_turn based on a SIBLING-only reaction: the subject's
+ * turn has no own reaction, so neither an ordinary nor a lint corrective
+ * prompt may run once the fence is set.
+ */
+async function runFencedSiblingReaction(): Promise<void> {
+  const fixture = await createHandoffLint("fenced");
+  const h = await createHarness({
+    name: "lint-fenced",
+    agentType: "omp",
+    shape: "per-spawn",
+    outboundLint: fixture.lint,
+  });
+  try {
+    const siblingId = await registerSibling(h, { reactionSent: true });
+    h.orchestrator.afterPrompt = (_sessionId, _promptText) => {
+      const subjectId = h.sessionRegistry.registered.find((id) => id !== siblingId);
+      if (subjectId === undefined) return;
+      const subject = h.sessionRegistry.get(subjectId);
+      if (subject) subject.recoveryFenced = true;
+    };
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    scriptSteps(h, [
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} fenced rejection` },
+        invocations: [
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env: lintEnv("per-spawn"),
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = subjectExcluding(h, siblingId);
+    assertEquals(h.orchestrator.promptTexts.length, 1, "zero ordinary/lint corrective prompts");
+    assertEquals(result.success, false);
+    assertEquals(result.reactionSent, false);
+    assertEquals(subject.reactionSent, false);
+    assertEquals(subject.recoveryFenced, true);
+    assertEquals(h.ledger.count("sendReply"), 0);
+    assertEquals(h.ledger.count("addReaction"), 0);
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
+  }
+}
+
+/**
+ * The ORDINARY retry itself ends with a NEW rejection and only its reaction:
+ * no additional prompt, unsuccessful result, real reaction, no fallback.
+ */
+async function runOrdinaryRetryRejects(): Promise<void> {
+  const fixture = await createHandoffLint("ordinary-retry");
+  const h = await createHarness({
+    name: "lint-ordinary-retry",
+    agentType: "omp",
+    shape: "pooled",
+    outboundLint: fixture.lint,
+  });
+  try {
+    const env = lintEnv("pooled");
+    const draftArg = `@STAGING_DIR/${LINT_DRAFT_FILE}`;
+    scriptSteps(h, [
+      {},
+      {
+        stagePayload: { file: draftArg, content: `${LINT_MARKER} rejected on the ordinary retry` },
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          {
+            script: scriptUrl("send-reply"),
+            argv: ["--session-id", "@SESSION_ID", "--message-file", draftArg],
+            cwd: h.workspacePath,
+            env,
+          },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const subject = h.sessionRegistry.subject(0);
+    assert(subject, "subject observed");
+    assertEquals(h.orchestrator.promptTexts.length, 2, "no extra prompt after the new rejection");
+    assertEquals(result.success, false);
+    assertEquals(result.replySent, false);
+    assertEquals(result.reactionSent, true);
+    assertEquals(subject.replyCount, 0);
+    assertEquals(subject.lastSentMessageId, undefined);
+    assertEquals(h.ledger.count("addReaction"), 1);
+    assertEquals(h.ledger.count("sendReply"), 0);
+    const fallback = await new ReplyDispatcher().dispatchErrorIfNeeded(
+      h.ledger,
+      h.event.channelId,
+      result,
+      h.event.messageId,
+    );
+    assertEquals(fallback, false);
+    assertEquals(h.ledger.count("sendReply"), 0);
+  } finally {
+    await teardownHarness(h);
+    await fixture.cleanup();
   }
 }
 
@@ -2037,6 +2707,52 @@ const scenarios: Array<{ name: string; fn: () => Promise<void> }> = [
   {
     name: "3.2 outbound lint recovery: one same-session correction then delivery (per-spawn)",
     fn: () => runOutboundLintRecovery("per-spawn"),
+  },
+  {
+    name: "2.2 outbound lint recovery: text dispatch uses one ordinary retry (pooled)",
+    fn: () => runOutboundLintTextDispatch("pooled"),
+  },
+  {
+    name: "2.2 outbound lint recovery: text dispatch uses one ordinary retry (per-spawn)",
+    fn: () => runOutboundLintTextDispatch("per-spawn"),
+  },
+  {
+    name: "2.2 outbound lint recovery: corrected file delivery resolves (pooled)",
+    fn: () => runOutboundLintFileDelivery("pooled", false),
+  },
+  {
+    name: "2.2 outbound lint recovery: partial file delivery resolves (per-spawn)",
+    fn: () => runOutboundLintFileDelivery("per-spawn", true),
+  },
+  {
+    name: "2.2 outbound lint recovery: prior dispatch suppresses correction (per-spawn)",
+    fn: () => runOutboundLintPriorDispatch("per-spawn"),
+  },
+  {
+    name:
+      "2.2 outbound lint recovery: corrective prompt failure keeps reaction, no fallback (pooled)",
+    fn: () => runOutboundLintCorrectionFailure("pooled"),
+  },
+  {
+    name:
+      "2.2 outbound lint recovery: corrective prompt failure keeps reaction, no fallback (per-spawn)",
+    fn: () => runOutboundLintCorrectionFailure("per-spawn"),
+  },
+  {
+    name: "2.2 outbound lint recovery: sibling reaction cannot arm or deliver (per-spawn)",
+    fn: runSiblingReactionIsolation,
+  },
+  {
+    name: "2.2 outbound lint recovery: sibling text receipt cannot suppress correction (per-spawn)",
+    fn: runSiblingReplyIsolation,
+  },
+  {
+    name: "2.2 outbound lint recovery: fenced sibling-only reaction gets zero corrective prompts",
+    fn: runFencedSiblingReaction,
+  },
+  {
+    name: "2.2 outbound lint recovery: ordinary retry ending on a new rejection and its reaction",
+    fn: runOrdinaryRetryRejects,
   },
   { name: "3.3 file-only turn: gate, 429, anchors, edit-reject, summary skip", fn: runFileOnly },
   { name: "3.4 reaction-only turn satisfies the gate", fn: runReactionOnly },
