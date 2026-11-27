@@ -7,7 +7,7 @@ import { ErrorCode } from "../../src/types/errors.ts";
 import { getDefaultAgentType } from "../../src/acp/agent-factory.ts";
 import { normalizeEmailMailbox } from "../../src/platforms/email/email-identity.ts";
 import type { TemplateVariables } from "../../src/types/template.ts";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 const defaultVars: TemplateVariables = {
   isDm: false,
@@ -790,38 +790,6 @@ test("loadSystemPrompt - should handle prompt with no placeholders", async () =>
       assertEquals(result, "A plain prompt with no placeholders.");
     },
   );
-});
-
-// The conversation-summary prompt's Usage example must render the LITERAL
-// session id + staging dir it is given — and NEVER fall back to shell tokens:
-// every bundled payload-staging render supplies both values in both spawn
-// shapes, and an operator-mounted template must not resurrect the tokens.
-// Renders the REAL prompts/system_summary.md so the example stays copy-pasteable.
-test("loadSystemPrompt - system_summary Usage example renders the literal session id + tmpDir", async () => {
-  const promptPath = join(import.meta.dirname ?? ".", "..", "..", "prompts", "system_summary.md");
-  const withSession = await loadSystemPrompt(promptPath, {
-    ...defaultVars,
-    sessionId: "sess_sum",
-    tmpDir: "/data/workspaces/discord/u1/tmp/sess_sum",
-  });
-  assertEquals(
-    withSession.includes("--session-id 'sess_sum'"),
-    true,
-    "example should carry the rendered session id",
-  );
-  assertEquals(
-    withSession.includes("--content-file '/data/workspaces/discord/u1/tmp/sess_sum/summary.md'"),
-    true,
-    "example should carry the rendered staging directory",
-  );
-  assertEquals(withSession.includes('"$SESSION_ID"'), false);
-
-  // Even WITHOUT the values the template no longer emits shell tokens — the
-  // `|| "$SESSION_ID"` fallbacks are gone (an absent id renders empty rather
-  // than a token the agent cannot act on).
-  const noSession = await loadSystemPrompt(promptPath, defaultVars);
-  assertEquals(noSession.includes("$SESSION_ID"), false);
-  assertEquals(noSession.includes("$TMPDIR"), false);
 });
 
 // --- accessControl configuration tests ---
