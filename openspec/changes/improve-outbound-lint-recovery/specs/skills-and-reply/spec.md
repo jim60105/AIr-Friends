@@ -2,37 +2,9 @@
 
 ## ADDED Requirements
 
-### Requirement: Stock Traditional Chinese Checker Verdict
-
-The opt-in stock Traditional Chinese checker SHALL accept the bundled converter's clean and review-only outcomes, reject its must-fix outcome, and report usage or execution failures as unavailable. It SHALL inspect the staged payload without modifying it.
-
-#### Scenario: Clean and review-only findings permit delivery
-
-- **GIVEN** the stock checker is configured and every other checker passes
-- **WHEN** the bundled converter's check outcome would be `0` (clean) or `1` (review-only)
-- **THEN** the message SHALL proceed through the existing delivery gates with the staged content unchanged
-
-#### Scenario: A must-fix finding blocks delivery
-
-- **GIVEN** the stock checker is the first rejecting check in configured order and no check is unavailable
-- **WHEN** the bundled converter's check outcome would be `2` (must fix)
-- **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_REJECTED` with exit code `2`, without a platform write or payload mutation
-
-#### Scenario: A usage or execution failure is unavailable
-
-- **GIVEN** the stock checker is configured
-- **WHEN** conversion cannot run, including a usage error, unreadable input, missing required data, or an unexpected exception
-- **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE` even if another checker rejects
-- **AND** it SHALL contain no diagnostic data
-
-#### Scenario: Runtime identity cannot modify the stock checker
-
-- **WHEN** the stock image runs under its default runtime identity
-- **THEN** that identity SHALL NOT be able to modify the adapter, its converter code or tables, or replace them through a writable parent directory
-
 ### Requirement: Reaction CLI Help Is Local
 
-`react-message --help` SHALL print usage and exit successfully without resolving session identity or contacting the Skill API.
+`react-message --help` SHALL print usage and exit successfully without resolving session identity or contacting the Skill API. A reaction operation SHALL still require an authenticated session.
 
 #### Scenario: Help works outside a session
 
@@ -41,21 +13,26 @@ The opt-in stock Traditional Chinese checker SHALL accept the bundled converter'
 - **THEN** it SHALL exit zero and print usage describing the reaction arguments
 - **AND** it SHALL NOT attempt an API call
 
+#### Scenario: Operational reaction still requires authentication
+
+- **WHEN** a reaction request presents a live session ID without authentication for that session
+- **THEN** the Skill API SHALL reject it before any platform write
+
 ## MODIFIED Requirements
 
 ### Requirement: Outbound Check Result And Diagnostics
 
-Delivery SHALL proceed only when every check passes its verdict contract. Generic checks SHALL pass on zero and reject on any numeric nonzero exit. An unavailable check SHALL take precedence over rejection. Diagnostics SHALL prioritize blocking findings and stay within a bounded typed result.
+Delivery SHALL proceed only when every configured check exits 0. Any numeric nonzero exit SHALL return `SKILL_OUTBOUND_LINT_REJECTED`. Launch failure, signal, fatal I/O, or deadline SHALL return `SKILL_OUTBOUND_LINT_UNAVAILABLE`, taking precedence over rejection. Checker output SHALL affect diagnostics only; the typed rejection SHALL prioritize recognized blocking findings within its budget.
 
 #### Scenario: Every check passes
 
-- **WHEN** every configured check passes before the deadline with its output drained
+- **WHEN** every configured check exits 0 before the deadline with its output drained, even if a check prints an error
 - **THEN** delivery SHALL proceed with the normalized text
 - **AND** checker output SHALL NOT alter the delivered text
 
 #### Scenario: Rejection carries ordered typed data
 
-- **WHEN** at least one check rejects and no check is unavailable
+- **WHEN** at least one check exits nonzero and no check is unavailable, even if the failing check prints only advisory text or nothing
 - **THEN** the failed result SHALL be `{ success: false, error, code: "SKILL_OUTBOUND_LINT_REJECTED", data: { exitCode, truncated, diagnostic? } }` in that field order
 - **AND** `exitCode` SHALL be the exit code of the first rejecting check in configured order
 - **AND** `diagnostic` SHALL be omitted if no rejecting checker supplies a retained line
@@ -73,10 +50,16 @@ Delivery SHALL proceed only when every check passes its verdict contract. Generi
 - **GIVEN** a passing checker emits verbose output, and a rejecting checker reports a blocking finding after warnings or context
 - **WHEN** the diagnostic is built from stdout and stderr
 - **THEN** it SHALL omit passing output and put a recognized blocking finding before lower-priority rejecting-checker output
-- **AND** the finding SHALL include its checker label and the rule, payload location, and correction when provided, without requiring space for the absolute payload path
+- **AND** the finding SHALL include its checker label, rule, payload location, and any recognized explicit correction before lower-priority detail, without requiring space for the absolute payload path
 - **AND** byte-identical lines within a check SHALL be deduplicated
 - **AND** the complete serialized result line, including the HTTP status suffix when forwarded by the CLI, SHALL fit within 1,024 UTF-8 bytes without splitting a code point or JSON escape
 - **AND** the truncation flag SHALL remain outside the diagnostic text and indicate clipping or omitted output from a rejecting checker
+
+#### Scenario: Unstructured rejecting output remains available
+
+- **GIVEN** a rejecting checker emits a nonempty line that does not match a recognized finding and no structured finding is available
+- **WHEN** the diagnostic is built
+- **THEN** it SHALL retain a bounded excerpt of the rejecting output
 
 #### Scenario: Unavailable carries no diagnostics
 
@@ -94,7 +77,7 @@ Delivery SHALL proceed only when every check passes its verdict contract. Generi
 #### Scenario: Corrected draft can deliver in the same session
 
 - **GIVEN** a rejection and an active turn within the existing attempt limits
-- **WHEN** the agent revises the payload file so every check passes its verdict contract and reruns the skill
+- **WHEN** the agent revises the payload file so every check exits 0 and reruns the skill
 - **THEN** delivery SHALL proceed without the rejection having consumed a successful-delivery slot
 
 ### Requirement: Outbound Lint Diagnostic Privacy And Recovery
@@ -136,34 +119,105 @@ Failed ACP tool updates carrying a canonical lint result line SHALL be logged at
 - **AND** it SHALL NOT contain any diagnostic sentinel or checker text
 - **AND** the rejected and unavailable outcomes SHALL use distinct fixed errors
 
-### Requirement: Outbound Lint Configuration And Sources
+### Requirement: Shell-Based Skill Execution
 
-The system SHALL read an optional ordered `skills.outboundLint.checks` array of absolute checker paths; omission disables linting. The value MAY come from YAML, from `AGENT_OUTBOUND_LINT_CHECKS`, or from the chart's `outboundLintChecks` value; environment overrides SHALL win over YAML. A present `outboundLint` MUST be a mapping and a present `checks` MUST be a non-empty array of non-empty absolute strings without NUL, else startup fails with `CONFIG_INVALID`.
+Skills SHALL be TypeScript scripts run by Bun in `skills/{skill-name}/scripts/`, with usage described in `SKILL.md`. Session-bound operations SHALL use the shared client at `skills/lib/client.ts` for HTTP calls and accept the `--session-id` parameter.
 
-#### Scenario: Omitted section disables the feature
+#### Scenario: Agent executes a skill script
 
-- **WHEN** `skills.outboundLint` or its `checks` key is omitted from YAML and `AGENT_OUTBOUND_LINT_CHECKS` is unset or empty
-- **THEN** startup SHALL succeed and no outbound checker SHALL run for any skill
+- **GIVEN** an ACP Agent decides to use the `memory-save` skill
+- **WHEN** the agent executes the script
+- **THEN** the script SHALL receive `--session-id` as a parameter
+- **AND** the script SHALL call the Skill API HTTP endpoint to perform the operation
 
-#### Scenario: Valid operator configuration
+#### Scenario: Skill receives session ID from environment variable (per-spawn mode)
 
-- **GIVEN** the YAML below under `skills:`
-  ```yaml
-  outboundLint:
-    checks:
-      - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
-      - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
-      - /opt/air/outbound-lint/traditional-chinese
-  ```
-- **WHEN** the configuration is loaded
-- **THEN** startup SHALL succeed and preserve the array order
-- **AND** it SHALL NOT probe whether any path exists, is executable, or has an interpreter
+- **GIVEN** a legacy per-spawn skill caller using environment-backed session identity
+- **WHEN** it invokes the script with `--session-id "$SESSION_ID"`
+- **THEN** existing per-spawn environment resolution SHALL remain compatible
+- **AND** current bundled recipes SHALL instead pass the literal session id rendered in the prompt
+- **AND** shared-process identity SHALL remain resolved by the authoritative current-session pointer, not a process-frozen environment value
 
-#### Scenario: Invalid shapes fail at startup
+#### Scenario: Shared-mode process environment carries no session identity variable
 
-- **WHEN** `skills.outboundLint` is not a mapping, or a present `checks` is `null`, an empty list, a non-array, or contains a non-string, empty, relative, or NUL-containing element
-- **THEN** loading SHALL throw a `ConfigError` with `ErrorCode.CONFIG_INVALID`
-- **AND** a malformed section SHALL name `skills.outboundLint`, a malformed list SHALL name `skills.outboundLint.checks`, and an element error SHALL add its index
+- **GIVEN** a shared-process (pool) agent process is spawned while serving session `sess_A`
+- **WHEN** session `sess_B` later runs on the same process and the agent inspects its shell environment
+- **THEN** `SESSION_ID` SHALL be absent from the environment
+- **AND** a session-bound skill invocation SHALL resolve the owning session `sess_B` from the current-session pointer without agent involvement
+
+#### Scenario: Unresolvable shared-mode identity fails loud
+
+- **GIVEN** shared-process mode and a current-session pointer that is absent (lease ended)
+- **WHEN** a skill script resolves the owning session
+- **THEN** the library SHALL exit non-zero with a `SKILL_SESSION_UNRESOLVED` structured error naming the expected pointer path and the "invoke skills during a live turn" remedy
+- **AND** the Skill API SHALL NOT be called
+
+#### Scenario: Owning session resolved without agent work (shared mode)
+
+- **GIVEN** a shared channel process running sessions for a channel
+- **WHEN** a skill script invokes the shared client library for a session-bound operation
+- **THEN** the library SHALL resolve the owning session id from the current-session pointer file (written only while that session holds the execution lease) and present that session's JWT
+- **AND** the agent SHALL NOT need to read files or pass extra CLI arguments
+- **AND** the script SHALL snapshot the session id and JWT at script start, so a backgrounded subprocess cannot observe a later session's pointer or JWT file
+
+#### Scenario: Legacy free-text flag rejected
+
+- **GIVEN** a skill script that sends or stores user-facing content (e.g. `send-reply`)
+- **WHEN** the script is invoked with a legacy free-text flag such as `--message "定價 $0.435"` or `--message=定價 $0.435`
+- **THEN** the script SHALL exit with a non-zero status and an error instructing the use of the payload-file flag (e.g. `--message-file`)
+- **AND** the script SHALL NOT call the Skill API
+
+#### Scenario: Free-text content stays off the command line
+
+- **GIVEN** a skill script that carries free-text content (reply text, memory content, search queries, captions, reminder text)
+- **WHEN** the script is invoked
+- **THEN** the script SHALL NOT accept any free-text argument as a CLI value in any form
+- **AND** any free-text argument SHALL be passed via a payload-file flag (e.g. `--message-file`, `--content-file`, `--query-file`, `--caption-file`) whose content is read from a file staged in the session-scoped TMPDIR, so no user-facing content ever appears on a shell command line
+
+#### Scenario: Legacy free-text flags rejected in both forms
+
+- **GIVEN** a skill script invoked with a legacy free-text flag (`--message`, `--content`, `--query`, or `--caption`)
+- **WHEN** the flag is given in either form (`--flag value` or `--flag=value`)
+- **THEN** the script SHALL exit non-zero with a clear error and SHALL NOT call the Skill API
+
+#### Scenario: Owning session identity resolved without extra agent work
+
+- **GIVEN** a skill script executed by the agent
+- **WHEN** the shared client library resolves the owning session id
+- **THEN** in per-spawn mode it SHALL resolve from the `SESSION_ID` environment variable, and in shared-process mode from the orchestrator-maintained current-session pointer file (written ONLY while the session holds the global execution lease via an atomic temp-file+rename write, and cleared on release)
+- **AND** the library SHALL present the owning session's JWT, so in neither mode SHALL the agent need to read files or pass extra parameters
+
+#### Scenario: Shared-mode pointer is the sole identity source
+
+- **GIVEN** shared-process mode where the agent process environment SHALL NOT contain `SESSION_ID` (a spawn-time frozen value would name a different session)
+- **WHEN** a skill script resolves its owning session
+- **THEN** the pointer SHALL be the sole identity source and the library SHALL NOT fall back to any environment value
+- **AND** when the pointer is unreadable or malformed (`sessionId` must be a non-empty string), the library SHALL fail with a stable `SKILL_SESSION_UNRESOLVED` structured error carrying the code in a machine-readable `code` field
+
+#### Scenario: Session ID is advisory in shared-process mode
+
+- **GIVEN** shared-process mode
+- **WHEN** a skill script is invoked with an arbitrary `--session-id` value for a session-bound operation
+- **THEN** the library SHALL substitute the pointer-resolved owning session in the API request body so the server's JWT `sub` check stays authoritative
+
+#### Scenario: Skill snapshots identity at start
+
+- **GIVEN** a skill script that performs a session-bound operation and may outlive the current turn
+- **WHEN** the script starts
+- **THEN** it SHALL snapshot the owning session id and the JWT file content ONCE at script start, so a backgrounded or late-running skill subprocess cannot observe a later session's pointer or JWT file
+
+#### Scenario: Skill scripts run with scoped Bun permissions
+
+- **GIVEN** a skill script is executed directly
+- **WHEN** it is run
+- **THEN** it SHALL use the shebang `#!/usr/bin/env -S bun run --no-env-file --no-install --config=/opt/air/skill-bunfig.toml`
+- **AND** it SHALL load no `.env` file, install no package and read no `bunfig.toml` from its working directory, and SHALL stop with a non-zero exit when `/opt/air/skill-bunfig.toml` is missing
+
+#### Scenario: SKILL.md describes the session-id source truthfully
+
+- **GIVEN** a skill's `SKILL.md`
+- **WHEN** it documents the session-id source
+- **THEN** it SHALL state that the session id rendered in the system prompt is authoritative, and that `$SESSION_ID` is present only in per-spawn deployments
 
 ### Requirement: Skill Argument Parsing Matches The Previous Parser
 
@@ -299,7 +353,7 @@ A recorded reply, reaction, or file delivery SHALL suppress missing-response ret
 
 ### Requirement: Retry on Missing Reply
 
-The system SHALL use the existing bounded same-session retry after `end_turn` when no supported response was recorded. A Discord or Misskey message turn with only its own confirmed reaction SHALL also be eligible when its trusted pre-delivery `send-reply` lint rejection is unresolved and safe to correct.
+The system SHALL use the existing bounded same-session retry after an eligible `end_turn` when no supported response was recorded. A Discord or Misskey message turn with only its own confirmed reaction SHALL also be eligible when its trusted pre-delivery `send-reply` lint rejection of a staged file is unresolved and safe to correct.
 
 #### Scenario: Successful retry produces reply
 
@@ -316,7 +370,7 @@ The system SHALL use the existing bounded same-session retry after `end_turn` wh
 
 #### Scenario: Reaction alone does not resolve a lint-rejected intended reply
 
-- **GIVEN** a live Discord or Misskey message session recorded its own successful reaction and an authenticated `send-reply` lint rejection before the platform was reached
+- **GIVEN** a live Discord or Misskey message session recorded its own successful reaction and an authenticated `send-reply` lint rejection of a validated staged file before the platform was reached
 - **WHEN** the agent ends the turn cleanly with no recorded reply or file delivery, no competing side effect in flight, no text dispatch begun, and the retry budget still available
 - **THEN** the same ACP session SHALL receive one corrective prompt if those conditions still hold at dispatch
 - **AND** a corrected reply delivered before or during that corrective turn SHALL prevent any further corrective send
@@ -325,10 +379,22 @@ The system SHALL use the existing bounded same-session retry after `end_turn` wh
 #### Scenario: Recovery does not authorize a duplicate or cross-session send
 
 - **GIVEN** a reaction and an apparent text failure
-- **WHEN** evidence came only from tool output, a different session, another skill, or an unavailable checker
+- **WHEN** evidence came only from tool output, a different session, another skill, a text-only submission, or an unavailable checker
 - **THEN** it SHALL NOT trigger the lint-rejection exception
 - **AND** a text dispatch already started, an unsettled side effect, an interrupted turn, or an active crash-recovery fence SHALL NOT authorize the exceptional retry
 - **AND** competing text requests during the exceptional corrective turn SHALL admit at most one new platform text dispatch
+
+#### Scenario: Crash-fenced completion cannot authorize either retry
+
+- **GIVEN** a Discord or Misskey message session is fenced by crash handling
+- **WHEN** crash handling returns a synthetic `end_turn`, even if the owning session has no confirmed receipt
+- **THEN** neither the ordinary nor the lint-specific corrective turn SHALL run
+
+#### Scenario: Confirmed receipts do not wait for advisory audit
+
+- **GIVEN** a chat reply, reaction, or full or partial file send has confirmed delivery
+- **WHEN** the turn checks that delivery while the skill-call audit is still pending
+- **THEN** the owning session's corresponding receipt SHALL already reflect the delivery
 
 #### Scenario: Neighboring turns cannot supply a delivery receipt
 
