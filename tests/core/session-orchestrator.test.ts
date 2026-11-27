@@ -392,8 +392,10 @@ test("workspace temporary-use ownership precedes registration: a peer completion
       repoPath: tempDir,
       workspacesDir: "workspaces",
     });
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir, { workspaceManager: gated });
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+      { workspaceManager: gated },
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -437,11 +439,10 @@ test("workspace temporary-use ownership protects a live producer whose Skill API
       repoPath: tempDir,
       workspacesDir: "workspaces",
     });
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(
-        tempDir,
-        { workspaceManager: gated },
-      );
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+      { workspaceManager: gated },
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -572,8 +573,9 @@ test("workspace cleanup waits for a per-spawn background tool child before recla
   // A holder (not a `let`): the process is assigned inside the connector hook.
   const wrapper: { child: ChildProcess | null } = { child: null };
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -633,8 +635,9 @@ test("workspace cleanup waits for a per-spawn background tool child before recla
 test("workspace cleanup retains staged files when per-spawn teardown is uncertain", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -675,8 +678,9 @@ test("workspace cleanup retains staged files when a re-spawn superseded the drai
   const tempDir = await makeTempDir();
   const wrapper: { child: ChildProcess | null } = { child: null };
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -726,8 +730,9 @@ test("workspace cleanup retains staged files when a re-spawn superseded the drai
 test("workspace cleanup never visits another workspace's active temporary data", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -765,8 +770,9 @@ test("workspace cleanup never visits another workspace's active temporary data",
 test("workspace cleanup failure never replaces the computed session response", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
     const workspaceKey = workspaceManager.getWorkspaceKeyFromEvent(event);
@@ -1420,8 +1426,9 @@ test("SessionOrchestrator - email spontaneous post uses target user workspace an
 test("SessionOrchestrator - retry sends reply on first retry attempt", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -1457,8 +1464,9 @@ test("SessionOrchestrator - retry sends reply on first retry attempt", async () 
 test("SessionOrchestrator - retry prompt includes recorded permission rejections (surviving the prompt() boundary)", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -1512,8 +1520,9 @@ test("SessionOrchestrator - retry prompt includes recorded permission rejections
 test("SessionOrchestrator - does not retry when reaction was sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -1549,8 +1558,9 @@ test("SessionOrchestrator - does not retry when reaction was sent", async () => 
 test("SessionOrchestrator - does not retry when both reaction and reply were sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -1615,8 +1625,9 @@ test("SessionOrchestrator - retry stops on non-end_turn stop reason", async () =
 test("SessionOrchestrator - no retry when initial prompt has reply sent", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -3679,8 +3690,7 @@ test("SessionOrchestrator - GIF conversion failure falls back to string prompt",
 test("SessionOrchestrator - processMessage uses model from routing rule when whitelist matches", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     // Configure model routing
     config.agent.modelRouting = {
@@ -3719,8 +3729,7 @@ test("SessionOrchestrator - processMessage uses model from routing rule when whi
 test("SessionOrchestrator - processMessage uses default model when routing is disabled", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     // Routing disabled
     config.agent.modelRouting = {
@@ -3759,8 +3768,7 @@ test("SessionOrchestrator - processMessage uses default model when routing is di
 test("SessionOrchestrator - processSpontaneousPost uses model from sessionType routing rule", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     config.agent.modelRouting = {
       enabled: true,
@@ -3802,8 +3810,9 @@ test("SessionOrchestrator - processSpontaneousPost uses model from sessionType r
 test("SessionOrchestrator - passes mcpServers from config to createSession", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, workspaceManager } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, workspaceManager } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     // Configure mcpServers
     const config = (orchestrator as unknown as { config: Config }).config;
@@ -3840,8 +3849,9 @@ test("SessionOrchestrator - passes mcpServers from config to createSession", asy
 test("SessionOrchestrator - passes empty mcpServers when not configured", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, workspaceManager } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, workspaceManager } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -3871,8 +3881,9 @@ test("SessionOrchestrator - passes empty mcpServers when not configured", async 
 test("SessionOrchestrator - sends typing indicator when platform supports it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, workspaceManager } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, workspaceManager } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new TypingEnabledMockPlatformAdapter() as unknown as PlatformAdapter;
@@ -3905,8 +3916,9 @@ test("SessionOrchestrator - sends typing indicator when platform supports it", a
 test("SessionOrchestrator - does not send typing when platform does not support it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, workspaceManager } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, workspaceManager } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -4032,8 +4044,9 @@ test("SessionOrchestrator - setSessionMode NOT called with opencode + non-YOLO",
 test("SessionOrchestrator - sets terminate callback that disconnects connector", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -4088,8 +4101,9 @@ test("SessionOrchestrator - sets terminate callback that disconnects connector",
 test("SessionOrchestrator - processMessage success removes disposable tmp entries and preserves tmp root + engine state", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -4210,8 +4224,9 @@ test("SessionOrchestrator - processMessage dry run cleans tmp without creating c
 test("SessionOrchestrator - processMessage keeps tmp when another session is active for the workspace", async function () {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -4496,8 +4511,7 @@ test("cleanupWorkspaceTmp - retains the affected entry and continues on non-NotF
 test("SessionOrchestrator - applies routing-rule reasoning effort after model setting", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "low";
     config.agent.modelRouting = {
@@ -4539,8 +4553,7 @@ test("SessionOrchestrator - applies routing-rule reasoning effort after model se
 test("SessionOrchestrator - applies global reasoning effort when no rule matches", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "medium";
     config.agent.modelRouting = { enabled: false, rules: [] };
@@ -4577,8 +4590,7 @@ test("SessionOrchestrator - applies global reasoning effort when no rule matches
 test("SessionOrchestrator - reapplies reasoning effort across conversation-summary swap", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, sessionRegistry, config } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, sessionRegistry, config } = await createTestableOrchestrator(tempDir);
 
     config.agent.reasoningEffort = "high";
     config.conversationSummary = {
@@ -4662,8 +4674,9 @@ test("SessionOrchestrator - processMessage cleans up when connector.connect() re
 test("SessionOrchestrator - setupSession pre-creates session payload staging dir; ACP writeTextFile lands in it", async () => {
   const tempDir = await makeTempDir();
   try {
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir);
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -4728,8 +4741,10 @@ test("SessionOrchestrator - a pooled session stays owned with its staged files p
         return { acpSessionId: "ses_fake", cancelledByDeadline: false };
       },
     } as unknown as AgentProcessPool;
-    const { orchestrator, workspaceManager, sessionRegistry } =
-      await createTestableOrchestrator(tempDir, { processPool: blockingPool });
+    const { orchestrator, workspaceManager, sessionRegistry } = await createTestableOrchestrator(
+      tempDir,
+      { processPool: blockingPool },
+    );
 
     const event = createTestEvent();
     const platformAdapter = new MockPlatformAdapter() as unknown as PlatformAdapter;
@@ -5459,10 +5474,12 @@ async function runTriggeredPromptTurn(
   options: {
     supportsImageContent?: boolean;
     platformAdapter?: PlatformAdapter;
+    sessionRegistry: SessionRegistry;
     /** Observe the exact content handed to the agent, before session teardown. */
     onPrompt?: (content: string | unknown[]) => void | Promise<void>;
-  } = {},
+  },
 ): Promise<string | unknown[]> {
+  const { sessionRegistry } = options;
   let promptArg: string | unknown[] | null = null;
 
   orchestrator.setConnectorSetup((connector) => {
@@ -5522,7 +5539,7 @@ test("SessionOrchestrator - a quote-only image trigger causes zero downloads", a
         skillRegistry,
         workspaceManager,
         event,
-        { supportsImageContent },
+        { supportsImageContent, sessionRegistry },
       );
 
       assertEquals(orchestrator.imageFetchUrls, [], `capability=${supportsImageContent}`);
@@ -5589,6 +5606,7 @@ test("SessionOrchestrator - mixed outer and quoted files keep their ownership", 
       skillRegistry,
       workspaceManager,
       event,
+      { sessionRegistry },
     );
 
     // Only the outer image reached the download pipeline: exactly one
@@ -5667,7 +5685,7 @@ test("SessionOrchestrator - hostile quoted URLs are never fetched", async () => 
         skillRegistry,
         workspaceManager,
         event,
-        { supportsImageContent },
+        { supportsImageContent, sessionRegistry },
       );
 
       // No quoted URL reached the downloader, and no request was served —
@@ -6430,6 +6448,7 @@ test("SessionOrchestrator - attachment-only email trigger and history stage into
       event,
       {
         supportsImageContent: true,
+        sessionRegistry,
         platformAdapter: new HistoryMockPlatformAdapter([
           historyMessage,
         ]) as unknown as PlatformAdapter,
@@ -6578,6 +6597,7 @@ test("SessionOrchestrator - two same-owner sessions isolate GIF conversion from 
 
       await runTriggeredPromptTurn(orchestrator, skillRegistry, workspaceManager, event, {
         supportsImageContent: true,
+        sessionRegistry,
         onPrompt: async (content) => {
           if (firstPrompt) {
             firstPrompt = false;

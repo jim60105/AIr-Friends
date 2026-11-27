@@ -1,12 +1,6 @@
 // tests/skill-api/server.test.ts
 
-import {
-  assert,
-  assertEquals,
-  assertExists,
-  assertFalse,
-  assertStringIncludes,
-} from "@std/assert";
+import { assert, assertEquals, assertExists, assertFalse, assertStringIncludes } from "@std/assert";
 import { SkillAPIServer } from "../../src/skill-api/server.ts";
 import { SessionRegistry } from "../../src/skill-api/session-registry.ts";
 import { SkillRegistry } from "../../src/skills/registry.ts";

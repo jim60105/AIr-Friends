@@ -53,6 +53,7 @@ import { createAgentConfig } from "@acp/agent-factory.ts";
 import { SkillAPIServer } from "../../../src/skill-api/server.ts";
 import { SessionRegistry } from "../../../src/skill-api/session-registry.ts";
 import { SkillRegistry } from "../../../src/skills/registry.ts";
+import { createOutboundLint, type OutboundLint } from "../../../src/skills/outbound-lint.ts";
 import { PlatformAdapter } from "../../../src/platforms/platform-adapter.ts";
 import type { NormalizedEvent, Platform } from "../../../src/types/events.ts";
 import type {
@@ -515,6 +516,7 @@ async function createHarness(params: {
    * admission on identity alone.
    */
   installExternalSkill?: boolean;
+  outboundLint?: OutboundLint;
 }): Promise<Harness> {
   const shared = params.shape === "pooled";
   const tempDir = await makeTempDir({ prefix: `omp-handoff-${params.name}-` });
@@ -599,6 +601,10 @@ async function createHarness(params: {
     undefined,
     undefined,
     config.skills?.sendFile,
+    undefined,
+    undefined,
+    undefined,
+    params.outboundLint,
   );
   const sessionRegistry = new SnapshotRegistry();
   const contextAssembler = new ContextAssembler(memoryStore, {
@@ -1081,6 +1087,114 @@ async function runRetryOnce(
     }
   } finally {
     await teardownHarness(h);
+  }
+}
+
+/**
+ * Exceptional correction after a pre-delivery rejection: turn 1 reacts and
+ * has its staged text rejected by a REAL checker; turn 2 revises the same
+ * staged draft and delivers exactly one reply. Both spawn shapes.
+ */
+async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<void> {
+  const checkerDir = await makeTempDir({ prefix: `handoff-lint-${shape}-` });
+  const checker = join(checkerDir, "check.sh");
+  fs.writeFileSync(
+    checker,
+    "#!/bin/sh\n" +
+      "if /usr/bin/grep -q 'SYNTHETIC_LINT_BAD' \"$1\"; then\n" +
+      "  /usr/bin/printf '%s\\n' 'ERROR [fixture-lint] reply.md line 1 synthetic-rule " +
+      "(fix: remove SYNTHETIC_LINT_BAD)' >&2\n" +
+      "  exit 1\n" +
+      "fi\n" +
+      "exit 0\n",
+    { mode: 0o755 },
+  );
+  const lint = createOutboundLint([checker], checkerDir);
+  const h = await createHarness({
+    name: `lint-recovery-${shape}`,
+    agentType: "omp",
+    shape,
+    outboundLint: lint,
+  });
+  try {
+    const env: Record<string, string> = shape === "per-spawn" ? { SESSION_ID: "@SESSION_ID" } : {};
+    const replyArgs = [
+      "--session-id",
+      "@SESSION_ID",
+      "--message-file",
+      "@STAGING_DIR/reply.md",
+    ];
+    scriptSteps(h, [
+      {
+        stagePayload: {
+          file: "@STAGING_DIR/reply.md",
+          content: "SYNTHETIC_LINT_BAD draft that must not reach the platform",
+        },
+        invocations: [
+          {
+            script: scriptUrl("react-message"),
+            argv: ["--session-id", "@SESSION_ID", "--emoji", "👍"],
+            cwd: h.workspacePath,
+            env,
+          },
+          { script: scriptUrl("send-reply"), argv: replyArgs, cwd: h.workspacePath, env },
+        ],
+      },
+      {
+        stagePayload: {
+          file: "@STAGING_DIR/reply.md",
+          content: "corrected reply after the checker finding",
+        },
+        invocations: [
+          { script: scriptUrl("send-reply"), argv: replyArgs, cwd: h.workspacePath, env },
+        ],
+      },
+    ]);
+
+    const result = await h.orchestrator.processMessage(h.event, h.ledger);
+    const sessionId = h.sessionRegistry.registered[0];
+    assert(sessionId, "session registered");
+    const subject = h.sessionRegistry.subject(0);
+    const state = {
+      prompts: h.orchestrator.promptTexts.length,
+      replySent: subject?.replySent,
+      reactionSent: subject?.reactionSent,
+      lintRejected: subject?.outboundReplyLintRejected,
+      correctionActive: subject?.outboundReplyCorrectionActive,
+      dispatchStarted: subject?.outboundReplyDispatchStarted,
+      records: readSkillRecords(h).map((r) => ({
+        code: r.code,
+        out: `${r.stdout}${r.stderr}`.slice(-500),
+      })),
+      ledger: h.ledger.calls.map((c) => c.method),
+    };
+    assertEquals(h.orchestrator.promptTexts.length, 2, JSON.stringify(state));
+    const retryText = h.orchestrator.promptTexts[1] ?? "";
+    assertStringIncludes(retryText, "outbound message checker BEFORE delivery");
+    assertStringIncludes(retryText, "Do not react again");
+    assert(!retryText.includes("# React Message Skill"), "no reaction document");
+    assert(!retryText.includes("# Send File Skill"), "no file document");
+    assert(!retryText.includes("SYNTHETIC_LINT_BAD"));
+    assert(!retryText.includes("fixture-lint"));
+
+    assertEquals(result.success, true, JSON.stringify(state));
+    assertEquals(result.replySent, true);
+    assertEquals(result.reactionSent, true);
+    assertEquals(h.ledger.count("addReaction"), 1);
+    assertEquals(h.ledger.count("sendReply"), 1);
+    assertEquals(
+      h.ledger.calls.find((call) => call.method === "sendReply")?.payload[0],
+      "corrected reply after the checker finding",
+    );
+    const rejected = readSkillRecords(h).find((record) => record.code !== 0);
+    assert(rejected, "the rejected send-reply exited nonzero");
+    assertStringIncludes(
+      `${rejected.stdout}${rejected.stderr}`,
+      "SKILL_OUTBOUND_LINT_REJECTED",
+    );
+  } finally {
+    await teardownHarness(h);
+    await fsp.rm(checkerDir, { recursive: true }).catch(() => {});
   }
 }
 
@@ -1915,6 +2029,14 @@ const scenarios: Array<{ name: string; fn: () => Promise<void> }> = [
   {
     name: "3.2 silent retry ends failure with zero deliveries (per-spawn)",
     fn: () => runRetryOnce("per-spawn", false),
+  },
+  {
+    name: "3.2 outbound lint recovery: one same-session correction then delivery (pooled)",
+    fn: () => runOutboundLintRecovery("pooled"),
+  },
+  {
+    name: "3.2 outbound lint recovery: one same-session correction then delivery (per-spawn)",
+    fn: () => runOutboundLintRecovery("per-spawn"),
   },
   { name: "3.3 file-only turn: gate, 429, anchors, edit-reject, summary skip", fn: runFileOnly },
   { name: "3.4 reaction-only turn satisfies the gate", fn: runReactionOnly },
