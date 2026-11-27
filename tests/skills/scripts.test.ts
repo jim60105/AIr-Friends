@@ -421,6 +421,52 @@ test("scripts - shared mode: API body sessionId is the pointer owner, not the --
   }
 });
 
+test("scripts - react-message --help succeeds without session identity and makes no HTTP call", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi();
+  try {
+    const result = await runScript(
+      "skills/react-message/scripts/react-message.ts",
+      ["--help"],
+      ws,
+      {},
+      true,
+    );
+
+    assertEquals(result.code, 0, result.stderr);
+    assertStringIncludes(result.stdout, "Usage: react-message");
+    assertStringIncludes(result.stdout, "--session-id");
+    assertStringIncludes(result.stdout, "--emoji");
+    assertStringIncludes(result.stdout, "--api-url");
+    assertStringIncludes(result.stdout, "--help");
+    assertEquals(result.stderr, "");
+    assertEquals(api.requests.length, 0);
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
+test("scripts - react-message without a session identity fails before HTTP", async () => {
+  const ws = setupWorkspace();
+  const api = startMockApi();
+  try {
+    const result = await runScript(
+      "skills/react-message/scripts/react-message.ts",
+      ["--emoji", "👍", "--api-url", api.url],
+      ws,
+      {},
+      true,
+    );
+
+    assertEquals(result.code !== 0, true);
+    assertEquals(api.requests.length, 0);
+  } finally {
+    await api.close();
+    fs.rmSync(ws, { recursive: true });
+  }
+});
+
 test("scripts - memory-save delivers staged content verbatim", async () => {
   const ws = setupWorkspace();
   const api = startMockApi();

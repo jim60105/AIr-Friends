@@ -137,6 +137,16 @@ export interface SkillContext {
    * unstaged local reference, when it is absent.
    */
   prepareEmailMessages?: MessageAttachmentPreparer;
+  /**
+   * Host-bound admission check for a chat text platform dispatch, bound by the
+   * Skill API from the authenticated Discord/Misskey session alone.
+   *
+   * `send-reply` calls it synchronously immediately before the platform send.
+   * It records that a text dispatch has begun and, during an armed exceptional
+   * corrective turn, refuses a second or competing dispatch. Absent for email
+   * and for any unauthenticated context, which keeps existing behaviour.
+   */
+  beginChatReplyDispatch?: () => boolean;
 }
 
 /**

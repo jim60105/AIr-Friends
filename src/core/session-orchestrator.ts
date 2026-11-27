@@ -1444,61 +1444,120 @@ export class SessionOrchestrator {
             // response, and an unresolved one forbids the corrective turn.
             const emailAccounting = await this.emailResponseFor(emailSession);
             const emailSuppressed = hasEmailResponseOrUncertainty(emailAccounting);
-            if (emailSession) emailSession.recoveryFenced = false;
-            let replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-            let reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-            let fileSent = options.shellSessionId
-              ? this.sessionRegistry.hasFileSent(options.shellSessionId)
-              : false;
-            let hasResponded = replySent || reactionSent || fileSent ||
-              hasEmailSubmitted(emailAccounting);
-            if (!hasResponded && !emailSuppressed && response.stopReason === "end_turn") {
-              // Retry guidance is literal-first in both spawn shapes: name the
-              // literal Skill API session id and the rendered staging dir
-              // (`$TMPDIR/$SESSION_ID` shell tokens are stale/absent on a
-              // pooled process and must not be depended on per-spawn either).
-              const retryCtx = this.retryPromptContext(
-                workspace,
-                options.shellSessionId,
-                true,
-                emailSession !== null && emailSessionOwner(emailSession) !== undefined,
-              );
-              const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
-              for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
-                replyHandler.clearReplyState(workspace.key, event.channelId);
-                const retryResponse = await this.sendRetryPrompt(
-                  connector,
-                  acpSessionId,
-                  agentType,
-                  sl2,
-                  retryCtx,
+            // A fence is lifted only for the email crash path; a fenced chat
+            // turn must not enter either retry branch.
+            if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+            let receipts = this.chatReceipts(emailSession);
+            let replySent = receipts.replySent;
+            let reactionSent = receipts.reactionSent;
+            let fileSent = receipts.fileSent;
+            let hasResponded = this.hasChatResponded(
+              emailSession,
+              hasEmailSubmitted(emailAccounting),
+            );
+            const fenced = emailSession?.recoveryFenced === true;
+            if (
+              !hasResponded && !emailSuppressed && response.stopReason === "end_turn" && !fenced
+            ) {
+              if (this.chatLintRecoveryEligible(emailSession, response.stopReason)) {
+                // Arm synchronously before any await: only one new text
+                // dispatch is admitted for the rest of this turn.
+                emailSession!.outboundReplyCorrectionActive = true;
+                // The exceptional branch keeps the existing reply ledger: the
+                // channel-scoped state is not this turn's receipt.
+                const retryCtx = this.retryPromptContext(
+                  workspace,
+                  options.shellSessionId,
+                  true,
+                  false,
+                  true,
                 );
-                sl2.info("Retry prompt completed", {
-                  sessionId: acpSessionId,
-                  attempt: attempt + 1,
-                  stopReason: retryResponse.stopReason,
-                });
-                // A retry that did not end cleanly interrupted the turn.
-                if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
-                replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-                reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-                fileSent = options.shellSessionId
-                  ? this.sessionRegistry.hasFileSent(options.shellSessionId)
-                  : false;
-                hasResponded = replySent || reactionSent || fileSent;
-                // The corrective turn is itself effectful: re-read the email
-                // verdict (durable evidence included) before deciding again. An
-                // unresolved outcome stops the loop for good.
-                if (retryResponse.stopReason === "end_turn") {
-                  const afterRetry = await this.emailResponseFor(emailSession);
-                  if (emailSession) emailSession.recoveryFenced = false;
-                  if (afterRetry.unknown) {
-                    emailWorkUncertain = true;
-                    break;
+                const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
+                for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
+                  if (!this.chatCorrectionStillEligible(emailSession!)) break;
+                  const retryResponse = await this.sendRetryPrompt(
+                    connector,
+                    acpSessionId,
+                    agentType,
+                    sl2,
+                    retryCtx,
+                  );
+                  sl2.info("Corrective lint retry completed", {
+                    sessionId: acpSessionId,
+                    attempt: attempt + 1,
+                    stopReason: retryResponse.stopReason,
+                  });
+                  if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
+                  receipts = this.chatReceipts(emailSession);
+                  replySent = receipts.replySent;
+                  reactionSent = receipts.reactionSent;
+                  fileSent = receipts.fileSent;
+                  // An armed correction is resolved only by a confirmed text or
+                  // file delivery; reaction alone cannot make it successful.
+                  hasResponded = replySent || fileSent;
+                  if (retryResponse.stopReason === "end_turn") {
+                    const afterRetry = await this.emailResponseFor(emailSession);
+                    if (emailSession?.platform === "email") {
+                      emailSession.recoveryFenced = false;
+                    }
+                    if (afterRetry.unknown) {
+                      emailWorkUncertain = true;
+                      break;
+                    }
+                    hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
                   }
-                  hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
+                  if (hasResponded || retryResponse.stopReason !== "end_turn") break;
                 }
-                if (hasResponded || retryResponse.stopReason !== "end_turn") break;
+              } else if (!reactionSent) {
+                // Retry guidance is literal-first in both spawn shapes: name the
+                // literal Skill API session id and the rendered staging dir
+                // (`$TMPDIR/$SESSION_ID` shell tokens are stale/absent on a
+                // pooled process and must not be depended on per-spawn either).
+                const retryCtx = this.retryPromptContext(
+                  workspace,
+                  options.shellSessionId,
+                  true,
+                  emailSession !== null && emailSessionOwner(emailSession) !== undefined,
+                );
+                const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
+                for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
+                  replyHandler.clearReplyState(workspace.key, event.channelId);
+                  const retryResponse = await this.sendRetryPrompt(
+                    connector,
+                    acpSessionId,
+                    agentType,
+                    sl2,
+                    retryCtx,
+                  );
+                  sl2.info("Retry prompt completed", {
+                    sessionId: acpSessionId,
+                    attempt: attempt + 1,
+                    stopReason: retryResponse.stopReason,
+                  });
+                  // A retry that did not end cleanly interrupted the turn.
+                  if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
+                  receipts = this.chatReceipts(emailSession);
+                  replySent = receipts.replySent;
+                  reactionSent = receipts.reactionSent;
+                  fileSent = receipts.fileSent;
+                  // A reaction beside a lint rejection is not a response and
+                  // must not trigger another ordinary prompt.
+                  hasResponded = this.hasChatResponded(emailSession, false);
+                  if (reactionSent && emailSession?.outboundReplyLintRejected === true) break;
+                  // The corrective turn is itself effectful: re-read the email
+                  // verdict (durable evidence included) before deciding again. An
+                  // unresolved outcome stops the loop for good.
+                  if (retryResponse.stopReason === "end_turn") {
+                    const afterRetry = await this.emailResponseFor(emailSession);
+                    if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+                    if (afterRetry.unknown) {
+                      emailWorkUncertain = true;
+                      break;
+                    }
+                    hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
+                  }
+                  if (hasResponded || retryResponse.stopReason !== "end_turn") break;
+                }
               }
             }
 
@@ -1536,10 +1595,12 @@ export class SessionOrchestrator {
           // A pooled runner failure surfaces here as a deadline cancellation.
           // Once started, such an interruption is uncertain, never terminal.
           emailWorkUncertain = true;
+          const interrupted = this.chatReceipts(emailSession);
           await auditWriter?.write("session_end", {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent: interrupted.replySent,
+            reactionSent: interrupted.reactionSent,
+            fileSent: interrupted.fileSent,
             durationMs: Date.now() - sessionStartTime,
             error: recoveryAbort
               ? `session_recovery_failed: ${recoveryAbort}`
@@ -1548,8 +1609,9 @@ export class SessionOrchestrator {
           });
           result = {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent: interrupted.replySent,
+            reactionSent: interrupted.reactionSent,
+            fileSent: interrupted.fileSent,
             error: recoveryAbort
               ? `session_recovery_failed: ${recoveryAbort}`
               : "Cancelled by queue deadline",
@@ -1571,19 +1633,18 @@ export class SessionOrchestrator {
           return result;
         }
 
-        // Post-lease: final response state (the runner already cleared state before
-        // prompting, so these reflect only what the agent sent this turn).
-        const replyHandler = this.skillRegistry.getReplyHandler();
-        const reactionHandler = this.skillRegistry.getReactionHandler();
-        const replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-        const reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-        const fileSent = shellSessionId ? this.sessionRegistry.hasFileSent(shellSessionId) : false;
-
         // Row 22: the terminal classification reads the email verdict once more
         // (durable evidence included), because the summary turn that follows a
         // reply is itself effectful.
         const emailAccounting = await this.emailResponseFor(emailSession);
-        if (emailSession) emailSession.recoveryFenced = false;
+        // Post-lease: final response state, snapshotted AFTER the accounting
+        // await so the audit record and verdict below cannot disagree. The
+        // receipts come from the captured session object, not a channel ledger.
+        const receipts = this.chatReceipts(emailSession);
+        const replySent = receipts.replySent;
+        const reactionSent = receipts.reactionSent;
+        const fileSent = receipts.fileSent;
+        if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
         if (emailAccounting.unknown) {
           // An unresolved email outcome is never a success: the durable receipt
           // (row 14) is escalated to review-required instead.
@@ -1607,7 +1668,7 @@ export class SessionOrchestrator {
           return result;
         }
 
-        if (replySent || reactionSent || fileSent || hasEmailSubmitted(emailAccounting)) {
+        if (this.hasChatResponded(emailSession, hasEmailSubmitted(emailAccounting))) {
           await auditWriter?.write("session_end", {
             success: true,
             replySent,
@@ -1627,6 +1688,7 @@ export class SessionOrchestrator {
         await auditWriter?.write("session_end", {
           success: false,
           replySent: false,
+          reactionSent,
           fileSent: false,
           durationMs: Date.now() - sessionStartTime,
           error: recoveryAbort
@@ -1637,6 +1699,7 @@ export class SessionOrchestrator {
         result = {
           success: false,
           replySent: false,
+          reactionSent,
           fileSent: false,
           error: recoveryAbort
             ? `session_recovery_failed: ${recoveryAbort}`
@@ -1833,10 +1896,12 @@ export class SessionOrchestrator {
             "Session {sessionId} ended without agent response after reconnect",
             { sessionId, error },
           );
+          const interrupted = this.chatReceipts(emailSession);
           result = {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent: interrupted.replySent,
+            reactionSent: interrupted.reactionSent,
+            fileSent: interrupted.fileSent,
             error,
           };
           return result;
@@ -1874,106 +1939,198 @@ export class SessionOrchestrator {
         // session's in-flight side effects settle, never from a boolean.
         const emailAccounting = await this.emailResponseFor(emailSession);
         const emailSuppressed = hasEmailResponseOrUncertainty(emailAccounting);
-        if (emailSession) emailSession.recoveryFenced = false;
-        let replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-        let reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-        let fileSent = shellSessionId ? this.sessionRegistry.hasFileSent(shellSessionId) : false;
+        // A fence is lifted only for the email crash path; a fenced chat turn
+        // must not enter either retry branch.
+        if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+        let receipts = this.chatReceipts(emailSession);
+        let replySent = receipts.replySent;
+        let reactionSent = receipts.reactionSent;
+        let fileSent = receipts.fileSent;
 
-        // Agent has responded if it sent a reply, a reaction, a file, or email.
-        let hasResponded = replySent || reactionSent || fileSent ||
-          hasEmailSubmitted(emailAccounting);
+        // Agent has responded if it sent a reply, a (non-rejected) reaction, a
+        // file, or email.
+        let hasResponded = this.hasChatResponded(emailSession, hasEmailSubmitted(emailAccounting));
+        const fenced = emailSession?.recoveryFenced === true;
 
         // If agent completed without any response, retry
-        if (!hasResponded && !emailSuppressed && response.stopReason === "end_turn") {
-          sessionLogger.warn(
-            "Agent completed without sending reply, reaction, or file, retrying with special prompt",
-          );
-
-          const retryCtx = this.retryPromptContext(
-            workspace,
-            shellSessionId,
-            !!this.processPool,
-            emailSession !== null && emailSessionOwner(emailSession) !== undefined,
-          );
-          const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
-
-          for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
-            // Audit: retry_triggered
-            await auditWriter?.write("retry_triggered", {
-              retryCount: attempt + 1,
-              maxRetries: retryStrategy.maxRetries,
-              reason: "no_reply_sent",
-            });
-
-            // Clear reply state to allow retry (reaction state is NOT cleared)
-            replyHandler.clearReplyState(workspace.key, event.channelId);
-
-            // Send retry prompt on the same session (snapshots permission
-            // rejections BEFORE prompt() — see sendRetryPrompt)
-            const retryResponse = await this.sendRetryPrompt(
-              connector,
-              sessionId,
-              agentType,
-              sessionLogger,
-              retryCtx,
+        if (!hasResponded && !emailSuppressed && response.stopReason === "end_turn" && !fenced) {
+          if (this.chatLintRecoveryEligible(emailSession, response.stopReason)) {
+            // Arm synchronously before any await: only one new text dispatch
+            // is admitted for the rest of this turn.
+            emailSession!.outboundReplyCorrectionActive = true;
+            sessionLogger.warn(
+              "Outbound lint rejected a text reply after a reaction; asking for one correction",
             );
-
-            sessionLogger.info("Retry prompt completed", {
-              sessionId,
-              attempt: attempt + 1,
-              stopReason: retryResponse.stopReason,
-            });
-            // A retry that did not end cleanly interrupted the turn.
-            if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
-
-            // Check if reply, reaction, or file was sent after retry
-            replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-            reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-            fileSent = shellSessionId ? this.sessionRegistry.hasFileSent(shellSessionId) : false;
-            hasResponded = replySent || reactionSent || fileSent;
-
-            // The corrective turn is itself effectful: re-read the email verdict
-            // (durable evidence included) before deciding again. An unresolved
-            // outcome stops the loop for good.
-            if (retryResponse.stopReason === "end_turn") {
-              const afterRetry = await this.emailResponseFor(emailSession);
-              if (emailSession) emailSession.recoveryFenced = false;
-              if (afterRetry.unknown) {
-                emailWorkUncertain = true;
+            const retryCtx = this.retryPromptContext(
+              workspace,
+              shellSessionId,
+              !!this.processPool,
+              false,
+              true,
+            );
+            const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
+            for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
+              if (!this.chatCorrectionStillEligible(emailSession!)) break;
+              await auditWriter?.write("retry_triggered", {
+                retryCount: attempt + 1,
+                maxRetries: retryStrategy.maxRetries,
+                reason: "outbound_lint_rejection",
+              });
+              // The audit await is a yield point: a background delivery may
+              // have landed, the session may have been replaced, or the turn
+              // may have been fenced meanwhile. Never prompt on stale evidence.
+              if (!this.chatCorrectionStillEligible(emailSession!)) {
+                receipts = this.chatReceipts(emailSession);
+                replySent = receipts.replySent;
+                reactionSent = receipts.reactionSent;
+                fileSent = receipts.fileSent;
+                hasResponded = this.hasChatResponded(
+                  emailSession,
+                  hasEmailSubmitted(emailAccounting),
+                );
                 break;
               }
-              hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
-            }
-
-            if (hasResponded) {
-              sessionLogger.info("Response sent after retry", {
+              // No clearReplyState here: the existing reply ledger is not this
+              // turn's receipt and the exceptional branch must not reset it.
+              const retryResponse = await this.sendRetryPrompt(
+                connector,
+                sessionId,
+                agentType,
+                sessionLogger,
+                retryCtx,
+              );
+              sessionLogger.info("Corrective lint retry completed", {
                 sessionId,
                 attempt: attempt + 1,
-                replySent,
-                reactionSent,
-                fileSent,
-              });
-              break;
-            }
-
-            // If the retry was cancelled or had unexpected stop reason, stop retrying
-            if (retryResponse.stopReason !== "end_turn") {
-              sessionLogger.warn("Retry stopped with unexpected stop reason", {
-                sessionId,
                 stopReason: retryResponse.stopReason,
               });
-              break;
+              if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
+              receipts = this.chatReceipts(emailSession);
+              replySent = receipts.replySent;
+              reactionSent = receipts.reactionSent;
+              fileSent = receipts.fileSent;
+              // Only a confirmed text or file delivery resolves an armed
+              // correction; the recorded reaction does not.
+              hasResponded = replySent || fileSent;
+              if (retryResponse.stopReason === "end_turn") {
+                const afterRetry = await this.emailResponseFor(emailSession);
+                if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+                // Snapshot once more after the await: a receipt that settles
+                // during accounting must decide and be audited consistently.
+                receipts = this.chatReceipts(emailSession);
+                replySent = receipts.replySent;
+                reactionSent = receipts.reactionSent;
+                fileSent = receipts.fileSent;
+                hasResponded = replySent || fileSent;
+                if (afterRetry.unknown) {
+                  emailWorkUncertain = true;
+                  break;
+                }
+                hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
+              }
+              if (hasResponded || retryResponse.stopReason !== "end_turn") break;
             }
-          }
+          } else if (!reactionSent) {
+            sessionLogger.warn(
+              "Agent completed without sending reply, reaction, or file, retrying with special prompt",
+            );
 
-          // Re-evaluate after retry
-          replySent = replyHandler.hasReplySent(workspace.key, event.channelId);
-          reactionSent = reactionHandler.hasReactionSent(workspace.key, event.channelId);
-          fileSent = shellSessionId ? this.sessionRegistry.hasFileSent(shellSessionId) : false;
-          const finalEmail = await this.emailResponseFor(emailSession);
-          if (emailSession) emailSession.recoveryFenced = false;
-          hasResponded = replySent || reactionSent || fileSent ||
-            hasEmailSubmitted(finalEmail);
+            const retryCtx = this.retryPromptContext(
+              workspace,
+              shellSessionId,
+              !!this.processPool,
+              emailSession !== null && emailSessionOwner(emailSession) !== undefined,
+            );
+            const retryStrategy = getRetryPromptStrategy(agentType, retryCtx);
+
+            for (let attempt = 0; attempt < retryStrategy.maxRetries; attempt++) {
+              // Audit: retry_triggered
+              await auditWriter?.write("retry_triggered", {
+                retryCount: attempt + 1,
+                maxRetries: retryStrategy.maxRetries,
+                reason: "no_reply_sent",
+              });
+
+              // Clear reply state to allow retry (reaction state is NOT cleared)
+              replyHandler.clearReplyState(workspace.key, event.channelId);
+
+              // Send retry prompt on the same session (snapshots permission
+              // rejections BEFORE prompt() — see sendRetryPrompt)
+              const retryResponse = await this.sendRetryPrompt(
+                connector,
+                sessionId,
+                agentType,
+                sessionLogger,
+                retryCtx,
+              );
+
+              sessionLogger.info("Retry prompt completed", {
+                sessionId,
+                attempt: attempt + 1,
+                stopReason: retryResponse.stopReason,
+              });
+              // A retry that did not end cleanly interrupted the turn.
+              if (retryResponse.stopReason !== "end_turn") emailWorkUncertain = true;
+
+              // Check if reply, reaction, or file was sent after retry
+              receipts = this.chatReceipts(emailSession);
+              replySent = receipts.replySent;
+              reactionSent = receipts.reactionSent;
+              fileSent = receipts.fileSent;
+              // A reaction beside a lint rejection is not a response and must
+              // not trigger another ordinary prompt.
+              hasResponded = this.hasChatResponded(emailSession, false);
+              if (reactionSent && emailSession?.outboundReplyLintRejected === true) break;
+
+              // The corrective turn is itself effectful: re-read the email verdict
+              // (durable evidence included) before deciding again. An unresolved
+              // outcome stops the loop for good.
+              if (retryResponse.stopReason === "end_turn") {
+                const afterRetry = await this.emailResponseFor(emailSession);
+                if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+                if (afterRetry.unknown) {
+                  emailWorkUncertain = true;
+                  break;
+                }
+                hasResponded = hasResponded || hasEmailSubmitted(afterRetry);
+              }
+
+              if (hasResponded) {
+                sessionLogger.info("Response sent after retry", {
+                  sessionId,
+                  attempt: attempt + 1,
+                  replySent,
+                  reactionSent,
+                  fileSent,
+                });
+                break;
+              }
+
+              // If the retry was cancelled or had unexpected stop reason, stop retrying
+              if (retryResponse.stopReason !== "end_turn") {
+                sessionLogger.warn("Retry stopped with unexpected stop reason", {
+                  sessionId,
+                  stopReason: retryResponse.stopReason,
+                });
+                break;
+              }
+            }
+
+            // Re-evaluate after retry
+            receipts = this.chatReceipts(emailSession);
+            replySent = receipts.replySent;
+            reactionSent = receipts.reactionSent;
+            fileSent = receipts.fileSent;
+            const finalEmail = await this.emailResponseFor(emailSession);
+            // Snapshot again after the await so the audit record and verdict
+            // below use the same receipt state.
+            receipts = this.chatReceipts(emailSession);
+            replySent = receipts.replySent;
+            reactionSent = receipts.reactionSent;
+            fileSent = receipts.fileSent;
+            if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
+            hasResponded = this.hasChatResponded(emailSession, hasEmailSubmitted(finalEmail));
+          }
         }
 
         // Row 22: an unresolved email outcome is never a success — the durable
@@ -2041,8 +2198,9 @@ export class SessionOrchestrator {
           sessionLogger.warn("Agent completed without sending a response after retry");
           await auditWriter?.write("session_end", {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent,
+            reactionSent,
+            fileSent,
             durationMs: Date.now() - sessionStartTime,
             error: "Agent did not generate a reply",
             ...auditWriter?.getSummaryCounters(),
@@ -2052,8 +2210,9 @@ export class SessionOrchestrator {
           emailWorkEvidence = "failed";
           result = {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent,
+            reactionSent,
+            fileSent,
             error: "Agent did not generate a reply",
           };
           return result;
@@ -2062,16 +2221,18 @@ export class SessionOrchestrator {
         if (response.stopReason === "cancelled") {
           await auditWriter?.write("session_end", {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent,
+            reactionSent,
+            fileSent,
             durationMs: Date.now() - sessionStartTime,
             error: "Session was cancelled",
             ...auditWriter?.getSummaryCounters(),
           });
           result = {
             success: false,
-            replySent: false,
-            fileSent: false,
+            replySent,
+            reactionSent,
+            fileSent,
             error: "Session was cancelled",
           };
           return result;
@@ -2079,16 +2240,18 @@ export class SessionOrchestrator {
 
         await auditWriter?.write("session_end", {
           success: false,
-          replySent: false,
-          fileSent: false,
+          replySent,
+          reactionSent,
+          fileSent,
           durationMs: Date.now() - sessionStartTime,
           error: `Unexpected stop reason: ${response.stopReason}`,
           ...auditWriter?.getSummaryCounters(),
         });
         result = {
           success: false,
-          replySent: false,
-          fileSent: false,
+          replySent,
+          reactionSent,
+          fileSent,
           error: `Unexpected stop reason: ${response.stopReason}`,
         };
         return result;
@@ -2123,21 +2286,33 @@ export class SessionOrchestrator {
         error: error instanceof Error ? error.message : String(error),
       });
       // Audit: session_end (exception) — auditWriter may be null if error occurs before creation
+      const failed = this.chatReceipts(emailSession);
       await auditWriter?.write("session_end", {
         success: false,
-        fileSent: false,
+        replySent: failed.replySent,
+        reactionSent: failed.reactionSent,
+        fileSent: failed.fileSent,
         durationMs: Date.now() - sessionStartTime,
         error: error instanceof Error ? error.message : String(error),
         ...auditWriter?.getSummaryCounters(),
       });
       result = {
         success: false,
-        replySent: false,
-        fileSent: false,
+        replySent: failed.replySent,
+        reactionSent: failed.reactionSent,
+        fileSent: failed.fileSent,
         error: error instanceof Error ? error.message : "Unknown error",
       };
       return result;
     } finally {
+      // A child tool call may settle while the producer drains; preserve each
+      // confirmed receipt in the returned failure instead of a stale snapshot.
+      if (result!) {
+        const late = this.chatReceipts(emailSession);
+        result!.replySent = result!.replySent || late.replySent;
+        result!.reactionSent = Boolean(result!.reactionSent) || late.reactionSent;
+        result!.fileSent = result!.fileSent || late.fileSent;
+      }
       // Row 22: the flow's email verdict is attached to the response at this
       // single exit, so EVERY return path carries it (reconciling the durable
       // journal one last time before the terminal classification). The retained
@@ -5964,6 +6139,63 @@ export class SessionOrchestrator {
   }
 
   /**
+   * Confirmed delivery receipts of the owning chat session object. Read from
+   * the captured `ActiveSession` (not a channel-scoped handler ledger), so a
+   * backgrounded skill call's late settle cannot be mistaken for a response.
+   */
+  private chatReceipts(session: ActiveSession | null): {
+    replySent: boolean;
+    reactionSent: boolean;
+    fileSent: boolean;
+  } {
+    return {
+      replySent: session?.replySent === true,
+      reactionSent: session?.reactionSent === true,
+      fileSent: session?.fileSent === true,
+    };
+  }
+
+  /**
+   * Response verdict shared by both spawn shapes. A reaction-only turn counts
+   * while no pre-delivery lint rejection is unresolved; a reaction alongside a
+   * rejection never resolves the turn.
+   */
+  private hasChatResponded(session: ActiveSession | null, emailSubmitted: boolean): boolean {
+    if (emailSubmitted) return true;
+    const { replySent, reactionSent, fileSent } = this.chatReceipts(session);
+    if (replySent || fileSent) return true;
+    return reactionSent && session?.outboundReplyLintRejected !== true;
+  }
+
+  /**
+   * The exceptional corrective turn is authorized only by a clean turn end, the
+   * SAME registered session object, no active fence, a trusted lint rejection,
+   * a reaction as its sole confirmed response, no text dispatch begun, and zero
+   * in-flight side effects.
+   */
+  private chatLintRecoveryEligible(session: ActiveSession | null, stopReason: string): boolean {
+    if (session === null || stopReason !== "end_turn") return false;
+    if (this.sessionRegistry.get(session.id) !== session) return false;
+    if (session.recoveryFenced === true) return false;
+    if (session.outboundReplyCorrectionActive === true) return false;
+    if (session.outboundReplyLintRejected !== true) return false;
+    if (session.outboundReplyDispatchStarted === true) return false;
+    if ((session.inflightSideEffects ?? 0) !== 0) return false;
+    const { replySent, reactionSent, fileSent } = this.chatReceipts(session);
+    return reactionSent && !replySent && !fileSent;
+  }
+
+  /** Recheck the armed correction before any await or prompt that follows it. */
+  private chatCorrectionStillEligible(session: ActiveSession): boolean {
+    if (this.sessionRegistry.get(session.id) !== session) return false;
+    if (session.recoveryFenced === true) return false;
+    if (session.outboundReplyDispatchStarted === true) return false;
+    if ((session.inflightSideEffects ?? 0) !== 0) return false;
+    const { replySent, fileSent } = this.chatReceipts(session);
+    return !replySent && !fileSent;
+  }
+
+  /**
    * The mandatory literal-first retry-prompt context: every missing-reply
    * retry names the same literal Skill API session id and absolute staging
    * directory the session's system prompt rendered (per-spawn and pooled
@@ -5974,6 +6206,7 @@ export class SessionOrchestrator {
     registrySessionId: string | null,
     sharedProcess: boolean,
     email = false,
+    outboundLintRecovery = false,
   ): RetryPromptContext {
     return {
       sharedProcess,
@@ -5988,6 +6221,8 @@ export class SessionOrchestrator {
       // or edit guidance, no demand for a second send after submission or
       // uncertainty). Ordinary platforms keep the full three-skill prompt.
       email,
+      // The exceptional lint correction reads only the send-reply document.
+      ...(outboundLintRecovery ? { outboundLintRecovery: true } : {}),
     };
   }
 
@@ -6104,10 +6339,14 @@ export class SessionOrchestrator {
     const reason = this.takeRecoveryAbortReason(shellSessionId);
     if (reason === null) return { error: genericError, recoveryAborted: false };
     const error = `session_recovery_failed: ${reason}`;
+    const receipts = this.chatReceipts(
+      shellSessionId === null ? null : (this.sessionRegistry.get(shellSessionId) ?? null),
+    );
     await auditWriter?.write("session_end", {
       success: false,
-      replySent: false,
-      fileSent: false,
+      replySent: receipts.replySent,
+      reactionSent: receipts.reactionSent,
+      fileSent: receipts.fileSent,
       durationMs: Date.now() - sessionStartTime,
       error,
       ...auditWriter?.getSummaryCounters(),

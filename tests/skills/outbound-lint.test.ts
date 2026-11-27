@@ -170,26 +170,33 @@ test("outbound lint - an unavailable check outranks a rejection", async () => {
   }
 });
 
-test("outbound lint - merges both streams, labels nonempty blocks and dedupes raw lines", async () => {
+test("outbound lint - merges both streams per rejecting check and dedupes raw lines", async () => {
   const root = makeFixtureRoot();
   try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
     const first = writeCheck(
       root,
       "first.sh",
-      `/usr/bin/printf 'alpha\\nshared\\n'\n/usr/bin/printf 'shared\\nbeta\\n' >&2`,
+      `/usr/bin/printf '%s:1:1: ERROR [dedupe/rule] only once\\n' "${payload}"\n` +
+        `/usr/bin/printf 'alpha\\nshared\\n'\n/usr/bin/printf 'shared\\nbeta\\n' >&2\nexit 1`,
     );
-    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'gamma\\n'`);
+    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'gamma\\n'\nexit 2`);
+    const passing = writeCheck(root, "passing.sh", `/usr/bin/printf 'ignored\\n'`);
     const silent = writeCheck(root, "silent.sh", "exit 2");
 
-    const result = await createOutboundLint([first, second, silent], root).run({ raw: "x" });
+    const result = await createOutboundLint([first, second, passing, silent], root).run({
+      raw: "x",
+      path: payload,
+    });
 
     assertEquals(result.ok, false);
     if (result.ok) return;
     const data = result.result.data as Record<string, unknown>;
-    assertEquals(data.exitCode, 2);
+    assertEquals(data.exitCode, 1);
     assertEquals(
       data.diagnostic,
-      `[${first}]\nalpha\nshared\nbeta\n[${second}]\ngamma`,
+      "[first.sh] L1:1 dedupe/rule: only once\n[first.sh]\nalpha\nshared\nbeta\n[second.sh]\ngamma",
     );
     assertEquals(data.truncated, false);
   } finally {
@@ -197,7 +204,7 @@ test("outbound lint - merges both streams, labels nonempty blocks and dedupes ra
   }
 });
 
-test("outbound lint - stops before a later line that would exceed 4096 bytes", async () => {
+test("outbound lint - clips an opaque fallback to the serialized ceiling", async () => {
   const root = makeFixtureRoot();
   try {
     const check = writeCheck(
@@ -214,32 +221,35 @@ test("outbound lint - stops before a later line that would exceed 4096 bytes", a
     const data = result.result.data as Record<string, unknown>;
     assertEquals(data.truncated, true);
     const diagnostic = data.diagnostic as string;
-    assertEquals(diagnostic, `[${check}]\n${"a".repeat(3000)}`);
-    assertEquals(Buffer.byteLength(diagnostic, "utf8") <= 4096, true);
+    assertEquals(diagnostic.startsWith("[verbose.sh]\naaaa"), true);
+    const serialized = Buffer.byteLength(
+      JSON.stringify({
+        success: false,
+        error: OUTBOUND_LINT_REJECTED_ERROR,
+        code: OUTBOUND_LINT_REJECTED,
+        data,
+        statusCode: 400,
+      }),
+      "utf8",
+    ) + 1;
+    assertEquals(serialized <= 1024, true);
   } finally {
     removePathSync(root);
   }
 });
 
-test("outbound lint - a line that exactly fills the budget is kept whole", async () => {
+test("outbound lint - a short fallback line is kept whole", async () => {
   const root = makeFixtureRoot();
   try {
-    const check = join(root, "exact.sh");
-    const label = `[${check}]`;
-    const lineLength = 4096 - Buffer.byteLength(label, "utf8") - 1;
-    writeCheck(
-      root,
-      "exact.sh",
-      `/usr/bin/printf '%s\\n' "$(/usr/bin/printf 'c%.0s' $(/usr/bin/seq 1 ${lineLength}))"\nexit 1`,
-    );
+    writeCheck(root, "exact.sh", `/usr/bin/printf 'exact-line\\n'\nexit 1`);
 
-    const result = await createOutboundLint([check], root).run({ raw: "x" });
+    const result = await createOutboundLint([join(root, "exact.sh")], root).run({ raw: "x" });
 
     assertEquals(result.ok, false);
     if (result.ok) return;
     const data = result.result.data as Record<string, unknown>;
     assertEquals(data.truncated, false);
-    assertEquals(data.diagnostic, `${label}\n${"c".repeat(lineLength)}`);
+    assertEquals(data.diagnostic, "[exact.sh]\nexact-line");
   } finally {
     removePathSync(root);
   }
@@ -257,6 +267,183 @@ test("outbound lint - no retained output omits diagnostic", async () => {
     assertEquals(data.exitCode, 3);
     assertEquals(data.truncated, false);
     assertEquals("diagnostic" in data, false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+function serializedBytes(data: Record<string, unknown>): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      success: false,
+      error: OUTBOUND_LINT_REJECTED_ERROR,
+      code: OUTBOUND_LINT_REJECTED,
+      data,
+      statusCode: 400,
+    }),
+    "utf8",
+  ) + 1;
+}
+
+test("outbound lint - renders a compact pathless finding and ignores passing checks", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const noisy = writeCheck(
+      root,
+      "noisy.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [noise] should not show\\n' "${payload}"\nexit 0`,
+    );
+    const reject = writeCheck(
+      root,
+      "reject.sh",
+      `/usr/bin/printf '%s:12:3: \\033[1mERROR [style/rule] bad spacing\\033[0m\\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([noisy, reject], root).run({ raw: "x", path: payload });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.diagnostic, "[reject.sh] L12:3 style/rule: bad spacing");
+    assertEquals((data.diagnostic as string).includes(payload), false);
+    assertEquals((data.diagnostic as string).includes("noise"), false);
+    assertEquals(serializedBytes(data) <= 1024, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - preserves an explicit fix while clipping a long detail", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const detail = "x".repeat(900);
+    const reject = writeCheck(
+      root,
+      "reject.sh",
+      `/usr/bin/printf '%s:5:2: ERROR [rule/a] ${detail}; fix: replacement\\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([reject], root).run({ raw: "x", path: payload });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic.includes("(fix: replacement)"), true);
+    assertEquals(diagnostic.includes(detail), false);
+    assertEquals(data.truncated, true);
+    assertEquals(serializedBytes(data) <= 1024, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - recognizes a finding after the raw capture is full", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const reject = writeCheck(
+      root,
+      "late.sh",
+      `/usr/bin/printf '%s\\n' "$(/usr/bin/printf 'z%.0s' $(/usr/bin/seq 1 5000))"\n` +
+        `/usr/bin/printf '%s:9:1: ERROR [late/rule] after the cap\\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([reject], root).run({ raw: "x", path: payload });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(
+      (data.diagnostic as string).includes("[late.sh] L9:1 late/rule: after the cap"),
+      true,
+    );
+    assertEquals(data.truncated, true);
+    assertEquals(serializedBytes(data) <= 1024, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - discards an overlong finding tail through the next line", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const reject = writeCheck(
+      root,
+      "long.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [long/rule] %s\\n' "${payload}" "$(/usr/bin/printf 'y%.0s' $(/usr/bin/seq 1 1100))"\n` +
+        `/usr/bin/printf 'tail output\\n'\nexit 1`,
+    );
+
+    const result = await createOutboundLint([reject], root).run({ raw: "x", path: payload });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    // This checker's line is not a recognized finding, so the fallback keeps
+    // its raw prefix and clips the tail rather than synthesizing a location.
+    assertEquals(diagnostic.includes("L1:1"), false);
+    assertEquals(diagnostic.includes("long/rule"), true);
+    assertEquals(diagnostic.startsWith("[long.sh]"), true);
+    assertEquals(data.truncated, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - handles CRLF, ANSI SGR and an unterminated final finding", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const crlf = writeCheck(
+      root,
+      "crlf.sh",
+      `/usr/bin/printf '%s:1:1: \\033[2mERROR [crlf/rule] first\\033[0m\\r\\n' "${payload}"\nexit 1`,
+    );
+    const unterminated = writeCheck(
+      root,
+      "final.sh",
+      `/usr/bin/printf '%s:2:2: ERROR [final/rule] last' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([crlf, unterminated], root).run({
+      raw: "x",
+      path: payload,
+    });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(
+      data.diagnostic,
+      "[crlf.sh] L1:1 crlf/rule: first\n[final.sh] L2:2 final/rule: last",
+    );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a silent rejecting check adds no label", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const quiet = writeCheck(root, "quiet.sh", "exit 2");
+    const loud = writeCheck(root, "loud.sh", `/usr/bin/printf 'only output\\n'\nexit 1`);
+
+    const result = await createOutboundLint([quiet, loud], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.diagnostic, "[loud.sh]\nonly output");
   } finally {
     removePathSync(root);
   }
@@ -706,6 +893,109 @@ test("outbound lint - fallback setup failure is unavailable", async () => {
   } finally {
     if (previousTmp === undefined) delete process.env["TMPDIR"];
     else process.env["TMPDIR"] = previousTmp;
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - keeps distinct opaque fallback lines and marks any omitted", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf 'first opaque\nfirst opaque second\n'\nexit 1`,
+    );
+    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'first opaque\n'\nexit 1`);
+
+    const result = await createOutboundLint([first, second], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.truncated, false);
+    assertEquals(
+      data.diagnostic,
+      "[first.sh]\nfirst opaque\nfirst opaque second\n[second.sh]\nfirst opaque",
+    );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - reserves every primary header before detail", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [first/rule] %s\n' "${payload}" "$(/usr/bin/printf 'd%.0s' $(/usr/bin/seq 1 900))"\nexit 1`,
+    );
+    const second = writeCheck(
+      root,
+      "second.sh",
+      `/usr/bin/printf '%s:2:2: ERROR [second/rule] short\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([first, second], root).run({
+      raw: "x",
+      path: payload,
+    });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic.includes("[first.sh] L1:1 first/rule"), true);
+    assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
+    assertEquals(data.truncated, true);
+    assertEquals(
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      true,
+    );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - clips a control-byte fix without dropping a later header", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const fix = `FIX${"\x01".repeat(160)}${'"\\\\'.repeat(80)}`;
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [first/rule] detail [fix→%s]\\n' "${payload}" '${fix}'\nexit 1`,
+    );
+    const second = writeCheck(
+      root,
+      "second.sh",
+      `/usr/bin/printf '%s:2:2: ERROR [second/rule] short\\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([first, second], root).run({
+      raw: "x",
+      path: payload,
+    });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic.includes("[first.sh] L1:1 first/rule"), true);
+    assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
+    assertEquals(diagnostic.includes("(fix: FIX"), true);
+    assertEquals(diagnostic.includes(fix), false);
+    assertEquals(diagnostic.includes(payload), false);
+    assertEquals(data.truncated, true);
+    assertEquals(
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      true,
+    );
+  } finally {
     removePathSync(root);
   }
 });

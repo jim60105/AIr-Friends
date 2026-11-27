@@ -89,10 +89,17 @@ import {
 import { prepareOmpNativeCache, resolveOnPath } from "../../../scripts/omp/prepare-native-cache.ts";
 import { Logger, LogLevel } from "@utils/logger.ts";
 import { createFilesystemTestCalls } from "../../acp/filesystem-test-calls.ts";
-import type { ChatbotClient } from "@acp/client.ts";
+import { type ChatbotClient, classifyOutboundLintToolUpdate } from "@acp/client.ts";
 import type { AgentConfig, AgentConnectorOptions, PermissionRejection } from "@acp/types.ts";
 import type { Config } from "../../../src/types/config.ts";
 import { makeTempDir } from "../../../src/utils/fs-compat.ts";
+import { createSkillJwt } from "@utils/skill-jwt.ts";
+import {
+  createOutboundLint,
+  OUTBOUND_LINT_REJECTED,
+  OUTBOUND_LINT_REJECTED_ERROR,
+  type OutboundLint,
+} from "@skills/outbound-lint.ts";
 import { assertNoLeak, snapshot, teardownWithLeakCheck } from "../../helpers/leak-check.ts";
 
 // ---------------------------------------------------------------------------
@@ -148,6 +155,14 @@ const STALL_ALLOWANCE_REQUESTS = 8;
 
 /** Provider credentials the launch must never carry (native web search posture). */
 const PROVIDER_CREDENTIALS = ["GEMINI_API_KEY", "OPENROUTER_API_KEY"] as const;
+
+/** Fixture secret for the native leg's own short-lived Skill API JWT. */
+const NATIVE_LINT_JWT_SECRET = "parity-native-outbound-lint-secret-0123456789abcdef";
+/** The synthetic draft marker the generic checker rejects. */
+const NATIVE_LINT_DRAFT = "SYNTHETIC_NATIVE_LINT_BAD draft that must stay off the platform";
+/** The short rule/location/fix the bounded diagnostic must preserve. */
+const NATIVE_LINT_RULE = "parity/placement";
+const NATIVE_LINT_FIX = "replace the marker";
 
 /** Content sentinels: the only bytes this file's own fixtures ever serve. */
 const FIXTURE_MD_MARKER = "parity-smoke fixture";
@@ -898,6 +913,137 @@ function connectorOptionsFor(
   };
 }
 
+/**
+ * One credential-bearing send-reply request the native leg's real script made
+ * to the fixture Skill API. Recorded before the response is synthesized.
+ */
+interface NativeLintSkillCall {
+  readonly authorization: string | undefined;
+  readonly sessionId: string;
+  readonly messageFilePath: string | undefined;
+}
+
+/** The fixture Skill API the native skill script really calls. */
+interface NativeLintSkillApi {
+  readonly port: number;
+  readonly calls: NativeLintSkillCall[];
+  /** The complete serialized body the fixture returned (status + LF reserved). */
+  resultLine(): string;
+  close(): Promise<void>;
+}
+
+/** Quote one literal shell argument without changing its bytes. */
+function quoteNativeShellArgument(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Start the loopback Skill API fixture. It runs the PRODUCTION outbound lint
+ * runner over the staged payload and returns that typed result with the
+ * transport status appended in the shipped field order. The checker files and
+ * draft bytes are never placed on the model's shell command line.
+ */
+function startNativeLintSkillApi(lint: OutboundLint, paths: LegPaths): NativeLintSkillApi {
+  const calls: NativeLintSkillCall[] = [];
+  let resultLine = "";
+
+  const failureResponse = (): Response =>
+    new Response(
+      JSON.stringify({ success: false, error: "fixture rejected the request", statusCode: 400 }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+
+  const server = Bun.serve({
+    hostname: LOOPBACK_HOST,
+    port: 0,
+    fetch: async (request) => {
+      const url = new URL(request.url);
+      if (request.method !== "POST" || url.pathname !== "/api/skill/send-reply") {
+        return new Response("not found", { status: 404 });
+      }
+      let body: { sessionId?: unknown; parameters?: Record<string, unknown> };
+      try {
+        body = await request.json() as typeof body;
+      } catch {
+        return failureResponse();
+      }
+      const parameters = body.parameters ?? {};
+      const messageFilePath = typeof parameters["messageFilePath"] === "string"
+        ? parameters["messageFilePath"]
+        : undefined;
+      calls.push({
+        authorization: request.headers.get("authorization") ?? undefined,
+        sessionId: typeof body.sessionId === "string" ? body.sessionId : "",
+        messageFilePath,
+      });
+      if (messageFilePath === undefined) return failureResponse();
+
+      const source = await lint.readSource({
+        text: typeof parameters["message"] === "string" ? parameters["message"] : "",
+        payloadPath: messageFilePath,
+        workspaceTmpRoot: join(paths.workspace, "tmp"),
+        stagingRoot: paths.staging,
+      });
+      if ("failure" in source) return failureResponse();
+      const run = await lint.run(source);
+      if (run.ok) return failureResponse();
+
+      // The shipped Skill API appends `statusCode` after the typed result; this
+      // fixture reproduces that order and returns the same 400 transport status.
+      const response = { ...run.result, statusCode: 400 };
+      resultLine = `${JSON.stringify(response)}\n`;
+      return new Response(JSON.stringify(response), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert(server.port !== undefined, "the native lint fixture bound a loopback port");
+
+  return {
+    port: server.port,
+    calls,
+    resultLine: () => resultLine,
+    close: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+/**
+ * Create the generic noisy-pass / recognized-reject checker pair. Both are
+ * ordinary executables on a temp path; the rejecting one emits a compact
+ * recognized location/rule/fix ahead of detail long enough to force clipping.
+ */
+async function createNativeLintFixture(): Promise<
+  { lint: OutboundLint; cleanup: () => Promise<void> }
+> {
+  const root = await makeTempDir({ prefix: "air-omp-native-lint-checks-" });
+  const passing = join(root, "passing-check.sh");
+  const rejecting = join(root, "rejecting-check.sh");
+  await fsp.writeFile(
+    passing,
+    "#!/bin/sh\n" +
+      `/usr/bin/printf '%s:1:1: ERROR [noise/rule] passing output must not show\\n' "$1"\n` +
+      "exit 0\n",
+    { mode: 0o755 },
+  );
+  await fsp.writeFile(
+    rejecting,
+    "#!/bin/sh\n" +
+      `/usr/bin/printf '%s:1:1: ERROR [${NATIVE_LINT_RULE}] short detail ` +
+      `[fix→${NATIVE_LINT_FIX}] %s\\n' "$1" "$(/usr/bin/printf 'detail-%.0s' $(/usr/bin/seq 1 120))" >&2\n` +
+      "exit 1\n",
+    { mode: 0o755 },
+  );
+  return {
+    lint: createOutboundLint([passing, rejecting], root),
+    cleanup: async () => {
+      await fsp.rm(root, { recursive: true }).catch(() => {});
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // ACP-side observation (requested operation + selected permission)
 // ---------------------------------------------------------------------------
@@ -928,6 +1074,8 @@ interface RecordedToolUpdate {
   readonly kind: string;
   readonly status: string;
   readonly locations: readonly string[];
+  /** The canonical lint code when the REAL failed update carries the result line. */
+  readonly lintCode?: string;
 }
 
 /** The path of one ACP `locations` entry, when it is a string. */
@@ -1015,6 +1163,9 @@ function observeAcpClient(connector: AgentConnector): AcpObservation {
     // The SDK union is discriminated on `sessionUpdate`, so these two arms are
     // fully typed: no cast, and every recorded field is read from the real shape.
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      // The REAL failed update is the metadata-only projection's input: record
+      // the classifier's own verdict without parsing the payload here.
+      const lint = update.status === "failed" ? classifyOutboundLintToolUpdate(update) : undefined;
       toolUpdates.push({
         sessionUpdate: update.sessionUpdate,
         toolCallId: update.toolCallId,
@@ -1022,6 +1173,7 @@ function observeAcpClient(connector: AgentConnector): AcpObservation {
         kind: update.kind ?? "",
         status: update.status ?? "",
         locations: (update.locations ?? []).flatMap(locationPath),
+        ...(lint === undefined ? {} : { lintCode: lint.code }),
       });
     }
     return originalUpdate(params);
@@ -1914,6 +2066,173 @@ test.skipIf(
         await assertYoloLeg(yolo, legPathsFor(fixture.root, "native-yolo"));
       });
     } finally {
+      await assertNoLeak(before);
+    }
+  },
+);
+
+// ---------------------------------------------------------------------------
+// Test 4 — the shipped outbound-lint diagnostic through native `execute`
+// ---------------------------------------------------------------------------
+
+test.skipIf(
+  !ACCEPTANCE_MODE &&
+    !(PINNED_BINARY_READY && DUMB_INIT_READY && LOOPBACK_PORT_OBSERVATION.free &&
+      TRUSTED_EXTENSION_READY),
+)(
+  `native OMP outbound lint diagnostic survives native execute ` +
+    `(pinned ${PINNED_OMP_VERSION}; detected omp: ${DETECTED_OMP_VERSION ?? "none"})`,
+  async () => {
+    const before = await snapshot();
+    const lintFixture = await createNativeLintFixture();
+    let skillApi: NativeLintSkillApi | undefined;
+    try {
+      assertNativePrerequisites();
+
+      await withNativeFixture(async (fixture) => {
+        const config = legConfig(fixture);
+        // Per-spawn identity: the real script resolves the owning session from
+        // SESSION_ID and presents the fixture-issued JWT from SKILL_JWT_DIR.
+        config.agent.sharedProcess = {
+          enabled: false,
+          jwtDir: join(fixture.root, "outbound-lint-jwt"),
+        };
+        const paths = legPathsFor(fixture.root, "native-yolo");
+        await fsp.writeFile(paths.payload, NATIVE_LINT_DRAFT);
+
+        const agentConfig = legAgentConfig(fixture, config, paths, "native-yolo");
+        const jwtDir = agentConfig.env?.["SKILL_JWT_DIR"];
+        assert(jwtDir !== undefined, "the factory launch carries SKILL_JWT_DIR");
+        const jwt = await createSkillJwt(NATIVE_LINT_JWT_SECRET, {
+          sub: SKILL_SESSION_ID,
+          channel: "channel",
+          jti: "parity-native-outbound-lint-jti",
+        });
+        await fsp.mkdir(jwtDir, { recursive: true });
+        await fsp.writeFile(join(jwtDir, `${SKILL_SESSION_ID}.jwt`), jwt, { mode: 0o600 });
+
+        skillApi = startNativeLintSkillApi(lintFixture.lint, paths);
+        // The command carries identity + file + endpoint only: no checker text
+        // and no draft bytes ever reach the shell command line.
+        const command = [
+          "bun",
+          "run",
+          "--no-env-file",
+          "--no-install",
+          quoteNativeShellArgument(
+            join(REPO_ROOT, "skills", "send-reply", "scripts", "send-reply.ts"),
+          ),
+          "--session-id",
+          quoteNativeShellArgument(SKILL_SESSION_ID),
+          "--message-file",
+          quoteNativeShellArgument(paths.payload),
+          "--api-url",
+          quoteNativeShellArgument(`http://${LOOPBACK_HOST}:${skillApi.port}`),
+        ].join(" ");
+
+        const skillRegistry = new SkillRegistry(
+          new MemoryStore(new WorkspaceManager(config.workspace), {}),
+        );
+        const connector = new AgentConnector(
+          connectorOptionsFor(agentConfig, config, paths, "native-yolo", skillRegistry),
+        );
+        let provider: ScriptedProvider | undefined;
+        try {
+          await connector.connect();
+          const observation = observeAcpClient(connector);
+          const acpSessionId = await connector.createSession([], paths.workspace);
+          await connector.setSessionModel(acpSessionId, FIXTURE_MODEL_SELECTOR);
+          provider = startScriptedProvider(
+            [{ name: "bash", args: () => ({ command }) }],
+            "outbound-lint",
+          );
+          const response = await connector.prompt(
+            acpSessionId,
+            "Run the scripted outbound lint plan.",
+          );
+          assertEquals(provider.errors(), [], "the scripted provider served every request");
+          assertEquals(String(response.stopReason ?? ""), "end_turn");
+          assertEquals(provider.terminalTurnServed(), true);
+
+          // The first model-visible tool result is the compact rejection itself:
+          // the code and finding are present without fetching an artifact.
+          const modelVisible = provider.toolResultForStep(0);
+          assert(modelVisible !== undefined, "the native agent dispatched the bash step");
+          assert(modelVisible.includes(OUTBOUND_LINT_REJECTED), boundedText(modelVisible));
+          assert(modelVisible.includes(NATIVE_LINT_RULE), boundedText(modelVisible));
+          assert(modelVisible.includes("L1:1"), boundedText(modelVisible));
+          assert(modelVisible.includes(NATIVE_LINT_FIX), boundedText(modelVisible));
+          // The code and finding are inline; a native harness may additionally
+          // offer the full tool output, but reading it is never required.
+
+          assertEquals(skillApi.calls.length, 1, "the real script called the fixture exactly once");
+          const call = skillApi.calls[0];
+          assertEquals(call.authorization, `Bearer ${jwt}`);
+          assertEquals(call.sessionId, SKILL_SESSION_ID);
+          assertEquals(call.messageFilePath, paths.payload);
+
+          const line = skillApi.resultLine();
+          assert(line.endsWith("\n"), "the CLI line includes its trailing LF");
+          // Native tool output may cap the transcript and attach the full
+          // output separately, so tie the visible bytes to the REAL CLI line
+          // without requiring the complete line (which the cap may omit).
+          const cliPrefix = line.trim().slice(0, 240);
+          assert(
+            modelVisible.includes(cliPrefix),
+            `the first model-visible tool result embeds the real CLI rejection prefix: ${
+              boundedText(modelVisible)
+            }`,
+          );
+          const serializedBytes = Buffer.byteLength(line, "utf8");
+          assert(
+            serializedBytes >= 950 && serializedBytes <= 1_024,
+            `the rejecting line exercises the ceiling: ${serializedBytes} bytes`,
+          );
+          const parsed = JSON.parse(line) as {
+            success: boolean;
+            error: string;
+            code: string;
+            data: { exitCode: number; truncated: boolean; diagnostic: string };
+            statusCode: number;
+          };
+          assertEquals(parsed.success, false);
+          assertEquals(parsed.error, OUTBOUND_LINT_REJECTED_ERROR);
+          assertEquals(parsed.code, OUTBOUND_LINT_REJECTED);
+          assertEquals(parsed.statusCode, 400);
+          assertEquals(parsed.data.truncated, true);
+          assert(parsed.data.diagnostic.includes(`[rejecting-check.sh] L1:1 ${NATIVE_LINT_RULE}`));
+          assert(parsed.data.diagnostic.includes(`(fix: ${NATIVE_LINT_FIX})`));
+          assertEquals(parsed.data.diagnostic.includes(paths.payload), false);
+          assertEquals(parsed.data.diagnostic.includes("passing output"), false);
+
+          // The REAL failed ACP update is classified as the lint failure.
+          const lintUpdate = observation.toolUpdates.find((update) =>
+            update.lintCode !== undefined
+          );
+          assert(
+            lintUpdate !== undefined,
+            `no failed update carried the canonical line — updates: ${
+              JSON.stringify(
+                observation.toolUpdates,
+              )
+            }`,
+          );
+          assertEquals(lintUpdate.sessionUpdate, "tool_call_update");
+          assertEquals(lintUpdate.status, "failed");
+          assertEquals(lintUpdate.lintCode, OUTBOUND_LINT_REJECTED);
+          assertEquals(
+            observation.toolUpdates.filter((update) => update.lintCode !== undefined).length,
+            1,
+            "exactly one real failed update carries the canonical line",
+          );
+        } finally {
+          if (provider !== undefined) await provider.close().catch(() => {});
+          await connector.disconnect().catch(() => {});
+        }
+      });
+    } finally {
+      if (skillApi !== undefined) await skillApi.close().catch(() => {});
+      await lintFixture.cleanup();
       await assertNoLeak(before);
     }
   },

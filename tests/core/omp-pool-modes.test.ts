@@ -10,7 +10,7 @@ import { resolveTrustedSkillsRoot } from "@core/skills-root.ts";
 import { ReplyPolicyEvaluator } from "@core/reply-policy.ts";
 import { ReminderStore } from "@core/reminder-store.ts";
 import { SkillRegistry } from "@skills/registry.ts";
-import { SessionRegistry } from "../../src/skill-api/session-registry.ts";
+import { type ActiveSession, SessionRegistry } from "../../src/skill-api/session-registry.ts";
 import type { AgentConnector } from "../../src/acp/agent-connector.ts";
 import type { AgentConnectorOptions } from "../../src/acp/types.ts";
 import type { Config } from "../../src/types/config.ts";
@@ -297,6 +297,9 @@ describe("OMP acquisition matrix: entry points, resolved modes, ownership, audit
                             );
                           }
                         } else {
+                          // Delivery is judged from the owning session receipt;
+                          // the summary gate still reads the reply ledger.
+                          session.replySent = true;
                           const handler = skills.getReplyHandler() as unknown as {
                             replySentMap: Map<string, boolean>;
                           };
@@ -659,9 +662,13 @@ describe("OMP recovery-context matrix: all nine helper callers thread their own 
                 });
                 const policy = new ReplyPolicyEvaluator(config.replyPolicy, config.channels);
                 let sessionId = "";
+                let registeredSession: ActiveSession | undefined;
+                let registeredKey: string | undefined;
                 const register = registry.register.bind(registry);
                 registry.register = (options) => {
                   sessionId = register(options);
+                  registeredSession = registry.get(sessionId);
+                  registeredKey = `${options.workspace.key}:${options.channelId}`;
                   return sessionId;
                 };
                 let acquiredOptions: AgentConnectorOptions | undefined;
@@ -737,14 +744,13 @@ describe("OMP recovery-context matrix: all nine helper callers thread their own 
                       }
                       assert(text.length > 0, "the resumed turn carries a prompt");
                       const session = registry.get(sessionId);
-                      if (session) {
+                      // Delivery is judged from the owning session receipt.
+                      (session ?? registeredSession)!.replySent = true;
+                      if (registeredKey !== undefined) {
                         const handler = skills.getReplyHandler() as unknown as {
                           replySentMap: Map<string, boolean>;
                         };
-                        handler.replySentMap.set(
-                          `${session.workspace.key}:${session.channelId}`,
-                          true,
-                        );
+                        handler.replySentMap.set(registeredKey, true);
                       }
                       return Promise.resolve({ stopReason: "end_turn" });
                     },

@@ -455,6 +455,31 @@ test("getRetryPromptStrategy - retryPromptMessage includes send-file SKILL.md co
   assertStringIncludes(strategy.retryPromptMessage, "--file-paths");
 });
 
+test("getRetryPromptStrategy - outbound lint recovery reads only the send-reply document", () => {
+  const strategy = getRetryPromptStrategy(
+    "opencode",
+    { ...TEST_RETRY_CTX, outboundLintRecovery: true },
+    undefined,
+  );
+  const message = strategy.retryPromptMessage;
+  // The special cause is stated before the literal recipe.
+  assertStringIncludes(message, "outbound message checker BEFORE delivery");
+  assertStringIncludes(message, "Do not react again");
+  assertStringIncludes(message, "Read the rejected send-reply tool result");
+  assertStringIncludes(message, "Do not use react-message again in this turn");
+  // The send-reply document and its trusted recipe are present.
+  assertStringIncludes(message, "# Send Reply Skill");
+  assertStringIncludes(message, "--message-file");
+  assertStringIncludes(message, `${TEST_RETRY_CTX.stagingDir}/reply.md`);
+  // No reaction or file material is read into this exceptional turn.
+  assertFalse(message.includes("# React Message Skill"));
+  assertFalse(message.includes("# Send File Skill"));
+  assertFalse(message.includes("--file-paths"));
+  // No checker output, reply text or request-supplied filename is copied.
+  assertFalse(message.includes("fixture-lint diagnostic"));
+  assertFalse(message.includes("rejected draft bytes"));
+});
+
 // ============ Retry prompt rejection enrichment (task 5.4) ============
 
 test("getRetryPromptStrategy - byte-identical to no-rejections when rejections empty", () => {

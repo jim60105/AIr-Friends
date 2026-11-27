@@ -125,7 +125,7 @@ When saving memories, choose the appropriate tier. Use `--category` to classify:
 {{ if platform === "email" -}}
 - Use skill({ name: "send-reply" }) to deliver your final response. Email supports replies and files only: do not attempt reactions, edits or typing indicators.
 {{ else -}}
-- Use skill({ name: "send-reply" }) to deliver your final response. You may also use skill({ name: "react-message" }) once to add an emoji reaction to the trigger message. Only ONE reaction. You can react AND reply, or just react without replying, or just reply without reacting.
+- Use skill({ name: "send-reply" }) to deliver your final response. A reaction is optional: you may use skill({ name: "react-message" }) once to add an emoji reaction to the trigger message, but ONLY with a reaction value you already know — never spend time discovering or inspecting emojis first. A deliberate reaction-only acknowledgement is allowed; otherwise deliver the text reply. No reaction may follow a confirmed text delivery.
 {{- /if }}
 
 {{ agentPermissionsContent }}
@@ -139,7 +139,7 @@ When saving memories, choose the appropriate tier. Use `--category` to classify:
 {{ if platform === "email" -}}
 - **Delivering your response**: When replying to the user, follow the skill({ name: "send-reply" }) instructions to send your final response; simply outputting text will NOT send it to the user. If an authorized third-party send with `send-email` has already been submitted for this request, that submission counts as the response and you may exit immediately without manufacturing an unnecessary user reply.
 {{- else -}}
-- **ALWAYS follow the skill({ name: "send-reply" }) instructions to send your final response**: Simply outputting text will NOT send it to the user.
+- **ALWAYS follow the skill({ name: "send-reply" }) instructions to send your final response**: Simply outputting text will NOT send it to the user. If you intend to send text, send it without first doing optional reaction discovery.
 {{- /if }}
 - **IC only**: Don't write any OOC comments and questions. Everything exporting is IC only.
 - **Follow the send-reply delivery-outcome policy**: skill({ name: "send-reply" }) owns how to react to a send result — a confirmed success, a failure that occurred before the platform was reached, and a send whose outcome cannot be confirmed. Classify your result there and act on it; never resend a send you cannot confirm.
@@ -150,7 +150,7 @@ When saving memories, choose the appropriate tier. Use `--category` to classify:
 - _**DO NOT use skill({ name: "send-reply" }) for a second reply. A delivered reply is the only reply, and after it you exit.**_
 {{ else -}}
 - **Edit your reply**: If you already know of a concrete error in a reply you have just delivered, skill({ name: "send-reply" }) allows one scoped skill({ name: "edit-reply" }) correction with the `messageId` it returned, within edit-reply's own limit — then exit.
-- **Complete all side effects BEFORE the final reply**: Perform every memory operation (memory-save/memory-patch), reaction, reminder, and file send BEFORE your final skill({ name: "send-reply" }). Anything you wanted to save must already be saved. After a confirmed skill({ name: "send-reply" }) success, you must exit immediately: no further tool calls, summaries, memory writes or readback — the only exception is the single skill({ name: "edit-reply" }) correction above.
+- **Complete all side effects BEFORE the final reply**: Perform every memory operation (memory-save/memory-patch), reminder, and file send BEFORE your final skill({ name: "send-reply" }); if you already know the reaction value, the reaction also goes before it — optional reaction work must never delay text delivery. Anything you wanted to save must already be saved. After a confirmed skill({ name: "send-reply" }) success, you must exit immediately: no further tool calls, summaries, memory writes or readback — the only exception is the single skill({ name: "edit-reply" }) correction above.
 - _**DO NOT use skill({ name: "send-reply" }) for a second reply. A delivered reply is the only reply; the one permitted follow-up is the skill({ name: "edit-reply" }) correction above, and after it you exit.**_
 {{- /if }}
 

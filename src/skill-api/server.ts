@@ -5,6 +5,7 @@ import { type ActiveSession, SessionRegistry } from "./session-registry.ts";
 import { SkillRegistry } from "@skills/registry.ts";
 import type { SkillContext, SkillResult } from "@skills/types.ts";
 import { emailComposeAuditParams } from "@skills/email-handler.ts";
+import { OUTBOUND_LINT_REJECTED } from "@skills/outbound-lint.ts";
 import { buildEmailReminderOrigin } from "@skills/reminder-handler.ts";
 import { reminderOperationKey, sessionEmailOperation } from "@core/reminder-store.ts";
 import {
@@ -917,6 +918,20 @@ export class SkillAPIServer {
       emailSend: session.platform === "email"
         ? this.hostEmailSendContext(session, skillName)
         : undefined,
+      // Chat text dispatch admission is host-bound and reads only this
+      // authenticated session object; email and unauthenticated callers never
+      // receive it.
+      beginChatReplyDispatch: session.platform === "discord" || session.platform === "misskey"
+        ? (): boolean => {
+          if (session.outboundReplyCorrectionActive) {
+            if (session.outboundReplyDispatchStarted) return false;
+            if (this.sessionRegistry.get(session.id) !== session) return false;
+            if (session.recoveryFenced === true) return false;
+          }
+          session.outboundReplyDispatchStarted = true;
+          return true;
+        }
+        : undefined,
     };
 
     // Execute skill
@@ -961,6 +976,39 @@ export class SkillAPIServer {
       skillContext,
     );
 
+    // Session receipts and the rejection latch are published on the captured
+    // session object BEFORE the awaited audit write, so a slow or hanging audit
+    // can never make a committing turn look stopped by the recovery fence, and
+    // the owning turn observes exactly this turn's confirmed outcomes. Email
+    // delivery state keeps its existing post-audit accounting.
+    const chatSession = session.platform === "discord" || session.platform === "misskey";
+    if (chatSession) {
+      if (skillName === "send-reply" && result.success) {
+        session.replySent = true;
+      }
+      if (skillName === "react-message" && result.success) {
+        session.reactionSent = true;
+      }
+      if (skillName === "send-file") {
+        const filesCount = result.data && typeof result.data === "object" &&
+            "filesCount" in result.data
+          ? (result.data as Record<string, unknown>).filesCount
+          : undefined;
+        if (typeof filesCount === "number" && filesCount > 0) {
+          session.fileSent = true;
+        }
+      }
+      if (skillName === "send-reply" && !result.success) {
+        const params = body.parameters ?? {};
+        if (
+          result.code === OUTBOUND_LINT_REJECTED &&
+          typeof params.messageFilePath === "string"
+        ) {
+          session.outboundReplyLintRejected = true;
+        }
+      }
+    }
+
     // Audit: skill_call
     await auditWriter?.write("skill_call", {
       skillName,
@@ -989,7 +1037,7 @@ export class SkillAPIServer {
     // Publish the delivery flag only after a confirmed delivery (or a recorded
     // email submission). A failure leaves it untouched, so an overlapping
     // rejection cannot erase a successful reply.
-    if (skillName === "send-reply" && (result.success || emailSlotConsumed)) {
+    if (!chatSession && skillName === "send-reply" && (result.success || emailSlotConsumed)) {
       const published = this.sessionRegistry.markReplySent(body.sessionId);
       if (!published) {
         logger.warn(
@@ -1098,7 +1146,7 @@ export class SkillAPIServer {
           });
         }
       } else {
-        this.sessionRegistry.markFileSent(body.sessionId);
+        if (!chatSession) this.sessionRegistry.markFileSent(body.sessionId);
         if (deliveredMessageId) {
           this.sessionRegistry.setLastFileMessageId(body.sessionId, deliveredMessageId);
         } else {

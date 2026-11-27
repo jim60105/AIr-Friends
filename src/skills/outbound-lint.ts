@@ -45,7 +45,18 @@ export const OUTBOUND_PAYLOAD_INVALID_ERROR =
   "this skill again.";
 
 const CHECK_DEADLINE_MS = 5_000;
+/** Bounded raw fallback capture per stream. */
 const DIAGNOSTIC_LIMIT_BYTES = 4_096;
+/** Longest recognized-finding suffix retained per line before it is discarded. */
+const FINDING_SUFFIX_MAX_BYTES = 1_024;
+/** Hard ceiling for the complete serialized rejection line (status + LF included). */
+const RESULT_MAX_BYTES = 1_024;
+/** The transport status the CLI appends to a rejection; reserved in the budget. */
+const RESERVED_STATUS_CODE = 400;
+const MAX_CHECKER_LABEL_CHARS = 48;
+const MAX_RULE_CHARS = 64;
+const MAX_LOCATION_DIGITS = 9;
+const MAX_FIX_CHARS = 160;
 
 export interface OutboundLintSource {
   /** Raw payload text exactly as staged or posted. */
@@ -87,10 +98,46 @@ function unavailableResult(): SkillResult {
   };
 }
 
+/**
+ * One recognized blocking finding of a checker. Only the coordinates, rule,
+ * an optional explicit replacement and the detail survive; the absolute
+ * payload path is never rendered.
+ */
+interface RecognizedFinding {
+  label: string;
+  location: string;
+  rule: string;
+  fix?: string;
+  detail: string;
+  /** True when a rendered field was shortened (counts as lost output). */
+  clipped: boolean;
+}
+
+/**
+ * Incremental scanner for `<payloadPath>:<line>[:<column>]: ERROR [<rule>] <detail>`.
+ * The shared prefix buffer is compared at the start of each line, independent
+ * of the bounded raw capture, so a finding beyond the raw cap is still seen.
+ */
+interface LineScanner {
+  readonly prefix: Buffer;
+  prefixOffset: number;
+  matched: boolean;
+  /** This line can no longer match (prefix mismatch). */
+  dead: boolean;
+  /** The suffix exceeded its cap; the tail is discarded through the next LF. */
+  overflow: boolean;
+  suffix: number[];
+  /** The first recognized finding suffix text on this stream. */
+  findingText?: string;
+  /** True when the current line has at least one byte of suffix. */
+  suffixBytes: number;
+}
+
 interface CapturedStream {
   chunks: Buffer[];
   retainedBytes: number;
   dropped: boolean;
+  scanner: LineScanner;
 }
 
 interface CheckState {
@@ -101,6 +148,139 @@ interface CheckState {
   child?: ChildProcess;
   stdout: CapturedStream;
   stderr: CapturedStream;
+}
+
+function createScanner(prefix: Buffer): LineScanner {
+  return {
+    prefix,
+    prefixOffset: 0,
+    matched: false,
+    dead: false,
+    overflow: false,
+    suffix: [],
+    suffixBytes: 0,
+  };
+}
+
+/** Clip `text` to at most `maxChars` code points, marking the cut. */
+function clipChars(text: string, maxChars: number): { text: string; clipped: boolean } {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return { text, clipped: false };
+  return { text: `${chars.slice(0, Math.max(0, maxChars - 1)).join("")}…`, clipped: true };
+}
+
+// oxlint-disable-next-line no-control-regex
+const ANSI_SGR = /\x1b\[[0-9;]*m/g;
+
+function stripAnsiSgr(text: string): string {
+  return text.replace(ANSI_SGR, "");
+}
+
+interface ParsedFinding {
+  location: string;
+  rule: string;
+  fix?: string;
+  detail: string;
+  clipped: boolean;
+}
+
+/**
+ * Parse one `<line>[:<column>]: ERROR [<rule>] <detail>` suffix. The explicit
+ * fix is recognized from `[rule→replacement]` or a terminal `; fix: <replacement>`
+ * in the RETAINED suffix, so a later budget clip cannot drop it.
+ */
+function parseFinding(text: string): ParsedFinding | undefined {
+  const match = /^(\d+)(?::(\d+))?: ERROR \[([^\]]*)\](?:[ \t](.*))?$/.exec(text);
+  if (match === null) return undefined;
+
+  let clipped = false;
+  let line = match[1];
+  let column = match[2];
+  if (line.length > MAX_LOCATION_DIGITS) {
+    line = line.slice(0, MAX_LOCATION_DIGITS);
+    clipped = true;
+  }
+  if (column !== undefined && column.length > MAX_LOCATION_DIGITS) {
+    column = column.slice(0, MAX_LOCATION_DIGITS);
+    clipped = true;
+  }
+  const location = column === undefined ? `L${line}` : `L${line}:${column}`;
+
+  let rule = match[3];
+  const boundedRule = clipChars(rule, MAX_RULE_CHARS);
+  rule = boundedRule.text;
+  clipped = clipped || boundedRule.clipped;
+
+  let detail = match[4] ?? "";
+  let fix: string | undefined;
+
+  const bracket = /\[([^[\]]+)→([^[\]]*)\]/.exec(detail);
+  if (bracket !== null) {
+    fix = bracket[2];
+    detail = `${detail.slice(0, bracket.index)}${detail.slice(bracket.index + bracket[0].length)}`;
+  } else {
+    const terminal = /;\s*fix:\s*/g;
+    let last: RegExpExecArray | null = null;
+    for (let found = terminal.exec(detail); found !== null; found = terminal.exec(detail)) {
+      last = found;
+    }
+    if (last !== null) {
+      fix = detail.slice(last.index + last[0].length).trim();
+      detail = detail.slice(0, last.index);
+    }
+  }
+  detail = detail.trim();
+
+  if (fix !== undefined) {
+    fix = fix.trim();
+    if (fix.length > MAX_FIX_CHARS) {
+      fix = `${clipChars(fix, MAX_FIX_CHARS).text} [truncated]`;
+      clipped = true;
+    }
+  }
+
+  return { location, rule, fix, detail, clipped };
+}
+
+function finalizeLine(scanner: LineScanner): void {
+  if (scanner.findingText !== undefined || !scanner.matched || scanner.overflow) return;
+  if (scanner.suffixBytes === 0) return;
+  let bytes = Buffer.from(scanner.suffix);
+  if (bytes.length > 0 && bytes[bytes.length - 1] === 0x0d) bytes = bytes.subarray(0, -1);
+  const text = stripAnsiSgr(bytes.toString("utf8"));
+  if (parseFinding(text) !== undefined) scanner.findingText = text;
+}
+
+function scanByte(scanner: LineScanner, byte: number): void {
+  if (byte === 0x0a) {
+    finalizeLine(scanner);
+    scanner.prefixOffset = 0;
+    scanner.matched = false;
+    scanner.dead = false;
+    scanner.overflow = false;
+    scanner.suffix = [];
+    scanner.suffixBytes = 0;
+    return;
+  }
+  if (scanner.dead) return;
+  if (!scanner.matched) {
+    if (byte === scanner.prefix[scanner.prefixOffset]) {
+      scanner.prefixOffset += 1;
+      if (scanner.prefixOffset === scanner.prefix.length) scanner.matched = true;
+    } else {
+      scanner.dead = true;
+    }
+    return;
+  }
+  if (scanner.overflow) return;
+  // A tail longer than the retained suffix is not a parseable finding; discard
+  // it through the next LF instead of retaining an arbitrary prefix of it.
+  if (scanner.suffixBytes >= FINDING_SUFFIX_MAX_BYTES) {
+    scanner.overflow = true;
+    return;
+  }
+  scanner.suffix.push(byte);
+  scanner.suffixBytes += 1;
 }
 
 function captureChunk(stream: CapturedStream, chunk: Buffer, checkDone: () => boolean): void {
@@ -114,6 +294,7 @@ function captureChunk(stream: CapturedStream, chunk: Buffer, checkDone: () => bo
     stream.chunks.push(Buffer.from(kept));
     stream.retainedBytes += kept.length;
   }
+  for (const byte of chunk) scanByte(stream.scanner, byte);
 }
 
 /** Split on 0x0A, strip one trailing 0x0D, drop empty lines. Raw bytes retained. */
@@ -139,79 +320,239 @@ function splitRawLines(captured: CapturedStream): Buffer[] {
   return result;
 }
 
-/** Clip `text` to at most `maxBytes` UTF-8 bytes at a complete code point. */
-function clipToBytes(text: string, maxBytes: number): string {
-  const bytes = Buffer.from(text, "utf8");
-  if (bytes.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
-  return bytes.subarray(0, end).toString("utf8");
-}
-
 interface DiagnosticBuild {
   diagnostic?: string;
   truncated: boolean;
 }
 
-function buildDiagnostic(states: readonly CheckState[]): DiagnosticBuild {
-  let anyDropped = false;
+/**
+ * The complete serialized rejection line the CLI prints, including the
+ * transport `statusCode` suffix and its trailing LF. Measured with the LONGER
+ * `truncated:false` spelling so a final `true` can never exceed the ceiling.
+ */
+function rejectionSerializedBytes(diagnostic: string | undefined, exitCode: number): number {
+  const result = {
+    success: false,
+    error: OUTBOUND_LINT_REJECTED_ERROR,
+    code: OUTBOUND_LINT_REJECTED,
+    data: {
+      exitCode,
+      truncated: false,
+      ...(diagnostic === undefined ? {} : { diagnostic }),
+    },
+    statusCode: RESERVED_STATUS_CODE,
+  };
+  return Buffer.byteLength(JSON.stringify(result), "utf8") + 1;
+}
+
+/** Clip `text` to the longest code-point prefix the predicate accepts. */
+function clipToFit(
+  text: string,
+  fits: (candidate: string) => boolean,
+): { text: string; clipped: boolean } {
+  if (fits(text)) return { text, clipped: false };
+  const chars = Array.from(text);
+  let low = 0;
+  let high = chars.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(chars.slice(0, middle).join(""))) low = middle;
+    else high = middle - 1;
+  }
+  return { text: chars.slice(0, low).join(""), clipped: true };
+}
+
+/**
+ * Decoded raw fallback lines of one check, deduped on RAW bytes across both
+ * streams (stdout first), with lines already rendered as a recognized finding
+ * omitted.
+ */
+function remainingRawLines(state: CheckState, rendered: ReadonlySet<string>): string[] {
+  const prefix = state.stdout.scanner.prefix;
+  // Only findings that were actually rendered are omitted; a line that looks
+  // like a finding but was not selected still belongs to the fallback output.
+  const seen = new Set<string>();
   const lines: string[] = [];
-
-  for (const state of states) {
-    const stdoutLines = splitRawLines(state.stdout);
-    const stderrLines = splitRawLines(state.stderr);
-    anyDropped = anyDropped || state.stdout.dropped || state.stderr.dropped;
-
-    // Dedupe across both streams on RAW bytes (first occurrence wins), before
-    // decoding, so two distinct invalid sequences cannot collapse.
-    const seen = new Set<string>();
-    const keptStdout: string[] = [];
-    const keptStderr: string[] = [];
-    for (const line of stdoutLines) {
+  for (const stream of [state.stdout, state.stderr]) {
+    for (const line of splitRawLines(stream)) {
       const key = line.toString("hex");
       if (seen.has(key)) continue;
       seen.add(key);
-      keptStdout.push(line.toString("utf8"));
+      if (line.length >= prefix.length && line.subarray(0, prefix.length).equals(prefix)) {
+        const suffix = line.subarray(prefix.length).toString("utf8").replace(/\r$/, "");
+        if (rendered.has(stripAnsiSgr(suffix))) continue;
+      }
+      lines.push(line.toString("utf8"));
     }
-    for (const line of stderrLines) {
-      const key = line.toString("hex");
-      if (seen.has(key)) continue;
-      seen.add(key);
-      keptStderr.push(line.toString("utf8"));
-    }
+  }
+  return lines;
+}
 
-    if (keptStdout.length === 0 && keptStderr.length === 0) continue;
-    lines.push(`[${state.check}]`, ...keptStdout, ...keptStderr);
+function buildDiagnostic(states: readonly CheckState[], exitCode: number): DiagnosticBuild {
+  const rejecting = states.filter(
+    (state) => state.exitCode !== undefined && state.exitCode !== 0,
+  );
+  let lost = false;
+  for (const state of rejecting) {
+    finalizeLine(state.stdout.scanner);
+    finalizeLine(state.stderr.scanner);
+    lost = lost || state.stdout.dropped || state.stderr.dropped;
   }
 
-  if (lines.length === 0) return { truncated: anyDropped };
+  const fits = (candidate: string | undefined): boolean =>
+    rejectionSerializedBytes(candidate, exitCode) <= RESULT_MAX_BYTES;
 
-  const output: string[] = [];
-  let used = 0;
-  let clipped = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const separator = i === 0 ? 0 : 1;
-    const lineBytes = Buffer.byteLength(line, "utf8");
-    if (lineBytes + separator <= DIAGNOSTIC_LIMIT_BYTES - used) {
-      output.push(line);
-      used += lineBytes + separator;
+  const primaries: Array<
+    RecognizedFinding & { readonly text: string; readonly state: CheckState }
+  > = [];
+  for (const state of rejecting) {
+    const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS);
+    if (label.clipped) lost = true;
+    const text = state.stdout.scanner.findingText ?? state.stderr.scanner.findingText;
+    if (text === undefined) continue;
+    const parsed = parseFinding(text);
+    if (parsed === undefined) continue;
+    if (parsed.clipped) lost = true;
+    primaries.push({
+      label: label.text,
+      text: stripAnsiSgr(text),
+      state,
+      ...parsed,
+    });
+  }
+
+  if (primaries.length === 0) {
+    const lines: string[] = [];
+    for (const state of rejecting) {
+      const rawLines = remainingRawLines(state, new Set());
+      if (rawLines.length === 0) continue;
+      const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text;
+      const header = `[${label}]`;
+      if (fits([...lines, header].join("\n"))) lines.push(header);
+      else {
+        lost = true;
+        continue;
+      }
+      for (const raw of rawLines) {
+        if (fits([...lines, raw].join("\n"))) {
+          lines.push(raw);
+          continue;
+        }
+        const clipped = clipToFit(raw, (value) => fits([...lines, value].join("\n")));
+        if (clipped.text.length > 0) lines.push(clipped.text);
+        lost = true;
+        break;
+      }
+    }
+    if (lines.length === 0) return { truncated: lost };
+    return { diagnostic: lines.join("\n"), truncated: lost };
+  }
+
+  const headerFor = (finding: RecognizedFinding, fix: string | undefined): string =>
+    `[${finding.label}] ${finding.location} ${finding.rule}${
+      fix === undefined ? "" : ` (fix: ${fix})`
+    }`;
+  const selected: Array<{
+    finding: RecognizedFinding & { readonly text: string; readonly state: CheckState };
+    header: string;
+  }> = [];
+  // Phase 1: reserve every checker's location and rule. A later bare header
+  // must never be crowded out by an earlier finding's fix.
+  for (const finding of primaries) {
+    const base = headerFor(finding, undefined);
+    if (!fits([...selected.map((entry) => entry.header), base].join("\n"))) {
+      lost = true;
       continue;
     }
-    if (i === 0) {
-      // Only the FIRST line may be clipped: keep the complete code points that fit.
-      output.push(clipToBytes(line, DIAGNOSTIC_LIMIT_BYTES - used));
-      clipped = true;
+    selected.push({ finding, header: base });
+  }
+  // Phase 2: allocate fixes against the complete selected header set, so the
+  // fix budget is the bytes left after every bare finding is reserved.
+  for (const [index, entry] of selected.entries()) {
+    if (entry.finding.fix === undefined) continue;
+    const replaceHeader = (fix: string | undefined): string[] =>
+      selected.map((current, position) =>
+        position === index ? headerFor(entry.finding, fix) : current.header
+      );
+    if (fits(replaceHeader(entry.finding.fix).join("\n"))) {
+      entry.header = headerFor(entry.finding, entry.finding.fix);
     } else {
-      clipped = true;
+      const clipped = clipToFit(
+        entry.finding.fix,
+        (candidate) =>
+          fits(replaceHeader(candidate.length === 0 ? undefined : candidate).join("\n")),
+      );
+      entry.header = headerFor(
+        entry.finding,
+        clipped.text.length === 0 ? undefined : clipped.text,
+      );
+      lost = true;
     }
-    break;
+  }
+  const lines: string[] = selected.map((entry) => entry.header);
+  for (let index = 0; index < selected.length; index++) {
+    const { finding } = selected[index];
+    if (finding.detail.length === 0) continue;
+    const line = lines[index];
+    const withDetail = (candidate: string): string[] => {
+      const next = [...lines];
+      next[index] = candidate.length === 0 ? line : `${line}: ${candidate}`;
+      return next;
+    };
+    if (fits(withDetail(finding.detail).join("\n"))) {
+      lines[index] = withDetail(finding.detail)[index];
+      continue;
+    }
+    const clipped = clipToFit(
+      finding.detail,
+      (candidate) => fits(withDetail(candidate).join("\n")),
+    );
+    if (clipped.text.length > 0) lines[index] = `${line}: ${clipped.text}`;
+    lost = true;
   }
 
-  return {
-    diagnostic: output.join("\n"),
-    truncated: anyDropped || clipped,
-  };
+  const renderedByState = new Map<CheckState, Set<string>>();
+  for (const entry of selected) {
+    const rendered = renderedByState.get(entry.finding.state) ?? new Set<string>();
+    rendered.add(entry.finding.text);
+    renderedByState.set(entry.finding.state, rendered);
+  }
+  for (const state of rejecting) {
+    const rawLines = remainingRawLines(state, renderedByState.get(state) ?? new Set());
+    if (rawLines.length === 0) continue;
+    const label = `[${clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text}]`;
+    const first = rawLines[0];
+    let firstLine: string | undefined;
+    if (fits([...lines, label, first].join("\n"))) {
+      firstLine = first;
+    } else {
+      const clipped = clipToFit(
+        first,
+        (candidate) => fits([...lines, label, candidate].join("\n")),
+      );
+      if (clipped.text.length > 0) {
+        firstLine = clipped.text;
+        lost = true;
+      }
+    }
+    if (firstLine === undefined) {
+      lost = true;
+      continue;
+    }
+    lines.push(label, firstLine);
+    for (const raw of rawLines.slice(1)) {
+      if (fits([...lines, raw].join("\n"))) {
+        lines.push(raw);
+        continue;
+      }
+      const clipped = clipToFit(raw, (candidate) => fits([...lines, candidate].join("\n")));
+      if (clipped.text.length > 0) lines.push(clipped.text);
+      lost = true;
+      break;
+    }
+  }
+
+  return { diagnostic: lines.join("\n"), truncated: lost };
 }
 
 export function createOutboundLint(
@@ -299,13 +640,14 @@ export function createOutboundLint(
 
   function runChecks(payloadPath: string): Promise<OutboundLintRun> {
     const { promise, resolve } = Promise.withResolvers<OutboundLintRun>();
+    const prefix = Buffer.from(`${payloadPath}:`, "utf8");
     const states: CheckState[] = configuredChecks.map((check) => ({
       check,
       done: false,
       unavailable: false,
       exitCode: undefined,
-      stdout: { chunks: [], retainedBytes: 0, dropped: false },
-      stderr: { chunks: [], retainedBytes: 0, dropped: false },
+      stdout: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
+      stderr: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
     }));
 
     let settled = false;
@@ -319,7 +661,7 @@ export function createOutboundLint(
       const failing = states.find((state) => state.exitCode !== 0);
       if (failing === undefined) return { ok: true };
 
-      const { diagnostic, truncated } = buildDiagnostic(states);
+      const { diagnostic, truncated } = buildDiagnostic(states, failing.exitCode ?? 1);
       return {
         ok: false,
         result: {

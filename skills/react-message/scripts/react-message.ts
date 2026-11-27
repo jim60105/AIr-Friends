@@ -34,8 +34,24 @@ export function parseReactMessageArgs(argv: string[]): ReactMessageArgs {
   };
 }
 
+function printHelp(): void {
+  console.log(
+    `Usage: react-message --session-id <id> --emoji <emoji> [--api-url <url>]\n\n` +
+      `Add one emoji reaction to the message that triggered this conversation.\n\n` +
+      `Options:\n` +
+      `  --session-id <id>   Literal Skill API session id from your system prompt\n` +
+      `  --emoji <emoji>     Platform reaction value (or a Unicode emoji character)\n` +
+      `  --api-url <url>     Override the Skill API base URL (normally from the environment)\n` +
+      `  --help              Show this help and exit`,
+  );
+}
+
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv.includes("--help")) {
+    printHelp();
+    return;
+  }
   try {
     const { emoji } = parseReactMessageArgs(argv);
     const { sessionId, apiUrl } = parseBaseArgs(argv);
