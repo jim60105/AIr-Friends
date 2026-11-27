@@ -153,6 +153,18 @@ export class ReplyHandler {
         if (!lint.ok) return lint.result;
       }
 
+      // The host admits at most one new chat text dispatch during an armed
+      // corrective turn. This runs before the platform call so a refusal leaves
+      // the platform untouched; an ordinary turn always admits.
+      if (context.beginChatReplyDispatch !== undefined && !context.beginChatReplyDispatch()) {
+        return {
+          success: false,
+          code: "SKILL_REPLY_DISPATCH_BLOCKED",
+          error: "Another text reply dispatch already started for this turn; " +
+            "this attempt was not sent.",
+        };
+      }
+
       // Send reply via platform adapter
       const result = await context.platformAdapter.sendReply(
         context.channelId,

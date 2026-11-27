@@ -57,6 +57,8 @@ export interface ActiveSession {
 
   /** Whether reply has been sent */
   replySent: boolean;
+  /** Whether a reaction was successfully requested for this session */
+  reactionSent?: boolean;
   /** Whether at least one file was delivered via send-file (session-scoped response state) */
   fileSent: boolean;
   /** Number of replies sent in this session */
@@ -102,6 +104,19 @@ export interface ActiveSession {
    * this to reach 0 before deciding whether the session has already responded.
    */
   inflightSideEffects?: number;
+  /**
+   * A trusted pre-delivery `send-reply` lint rejection of a validated staged
+   * payload. Set only from the authenticated handler result, never cached, and
+   * read by the owning turn to authorize the exceptional corrective prompt.
+   */
+  outboundReplyLintRejected?: boolean;
+  /** Whether a chat text reply dispatch has begun in this session. */
+  outboundReplyDispatchStarted?: boolean;
+  /**
+   * Armed exceptional corrective turn after an outbound-lint rejection. While
+   * true, the host admits at most one new chat text dispatch for this session.
+   */
+  outboundReplyCorrectionActive?: boolean;
   /**
    * Last message ID sent via `send-reply` or `edit-reply` ONLY (including
    * Misskey's delete-and-recreate new ID). Consumed by `edit-reply` scoping
@@ -232,6 +247,7 @@ export class SessionRegistry {
       | "startedAt"
       | "lastActivityAt"
       | "replySent"
+      | "reactionSent"
       | "fileSent"
       | "replyCount"
       | "editCount"
@@ -250,6 +266,7 @@ export class SessionRegistry {
       startedAt: now,
       lastActivityAt: now,
       replySent: false,
+      reactionSent: false,
       fileSent: false,
       replyCount: 0,
       editCount: 0,

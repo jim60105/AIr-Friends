@@ -140,7 +140,7 @@ for (const agentType of ["opencode", "omp"] as const) {
       // The configured signature is never rendered into the prompt.
       assertFalse(rendered.includes(SIGNATURE_SENTINEL));
       // The email contract supersedes the generic reaction guidance.
-      assertFalse(rendered.includes('You may also use skill({ name: "react-message" })'));
+      assertFalse(rendered.includes('skill({ name: "react-message" })'));
       assertFalse(rendered.includes("**Edit your reply**"));
       // The literal staging directory is named for the payload file, only on
       // the request shape (reminders/spontaneous never expose send-email).
@@ -191,7 +191,7 @@ for (const agentType of ["opencode", "omp"] as const) {
         assertStringIncludes(rendered, "via DM");
       }
       if (label === "reply") {
-        assertStringIncludes(rendered, 'You may also use skill({ name: "react-message" })');
+        assertStringIncludes(rendered, 'skill({ name: "react-message" })');
         assertStringIncludes(rendered, "**Edit your reply**");
         assertStringIncludes(rendered, "`edit-reply`");
       }

@@ -12,11 +12,12 @@ Add an emoji reaction to the message that triggered this conversation.
 
 1. **Use appropriate emoji**: Choose an emoji that matches the tone and context of the conversation.
 2. **Reaction is optional**: You don't have to react. Only react when it feels natural.
-3. **Can be used with or without send-reply**: You may react AND send a reply, or just react without replying.
+3. **Can be used with or without send-reply**: You may react AND send a reply, or just react without replying (a deliberate reaction-only acknowledgement is allowed).
 4. **Timeout**: The script won't run for more than 30 seconds. If it hangs, cancel the running command with the running-command controls your agent documents (if any).
 5. **Copy the platform's reaction value verbatim**: The emoji context renders each custom emoji as `<e><t>…</t><r>…</r></e>`. The `<r>` value is the exact string this platform accepts in `--emoji` (the same value the platform adapter publishes as `useAsReaction`). Copy that value as-is — never re-encode it as `<t>` text markup, and never invent a value that is not in the list. For standard Unicode emojis, use the emoji character directly (e.g., "👍", "❤️").
 6. **Platform restrictions still apply**: An entry annotated `(reaction restricted: …)` may be rejected by the platform, stored as a different reaction, or be unusable for this account. Passing the exact supplied value does not bypass those platform restrictions.
 7. **React only ONCE**: Never use this skill more than once. Each time you trigger a reaction, it will replace the previous one, as only one reaction can be displayed at a time. Think carefully and choose just one reaction.
+8. **Never delay a text reply for reaction discovery**: if you do not already know the reaction value, skip the reaction and deliver the text reply instead. Do not inspect or search for emoji values before a text reply you already intend to send. A reaction never follows a confirmed text delivery.
 
 ## Usage
 
