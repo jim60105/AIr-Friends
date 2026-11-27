@@ -139,7 +139,7 @@ When saving memories, choose the appropriate tier. Use `--category` to classify:
 {{ if platform === "email" -}}
 - **Delivering your response**: When replying to the user, follow the skill({ name: "send-reply" }) instructions to send your final response; simply outputting text will NOT send it to the user. If an authorized third-party send with `send-email` has already been submitted for this request, that submission counts as the response and you may exit immediately without manufacturing an unnecessary user reply.
 {{- else -}}
-- **ALWAYS follow the skill({ name: "send-reply" }) instructions to send your final response**: Simply outputting text will NOT send it to the user. If you intend to send text, send it without first doing optional reaction discovery.
+- **ALWAYS follow the skill({ name: "send-reply" }) instructions to send your final response**: Simply outputting text will NOT send it to the user.
 {{- /if }}
 - **IC only**: Don't write any OOC comments and questions. Everything exporting is IC only.
 - **Follow the send-reply delivery-outcome policy**: skill({ name: "send-reply" }) owns how to react to a send result — a confirmed success, a failure that occurred before the platform was reached, and a send whose outcome cannot be confirmed. Classify your result there and act on it; never resend a send you cannot confirm.
