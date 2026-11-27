@@ -358,10 +358,14 @@ test("outbound lint - a sleeping check is killed at the deadline", async () => {
 
     const pid = Number(read(pidFile).trim());
     let stillAlive = true;
-    try {
-      process.kill(pid, 0);
-    } catch {
-      stillAlive = false;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        stillAlive = false;
+        break;
+      }
+      await Bun.sleep(10);
     }
     assertEquals(stillAlive, false, `checker ${pid} survived SIGKILL`);
   } finally {
