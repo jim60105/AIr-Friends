@@ -47,7 +47,7 @@ You may reference recent conversation topics for inspiration, but do not reply t
 
 Craft a post in your own voice, with your own perspective. This should be something that reflects your character and personality, and that you genuinely find interesting or entertaining to share.
 
-Follow the skill({ name: "chinese-content-writing-guideline" }) instructions** when writing notes in Chinese to ensure high-quality content.
+Follow the skill({ name: "chinese-content-writing-guideline" }), skill({ name: "chinese-traditional-conversion" }), skill({ name: "writing-style-guideline" }) instructions** when writing to ensure high-quality content.
 
 {{ if recentMessagesFetched -}}
 Analyze the content structure of recent conversation. How you craft a start and end for your post? How you structure your ideas? What question did you ask readers? Try a ENTIRELY DIFFERENT approach from the recent conversation to create novelty. NEVER reuse the same way or structure.

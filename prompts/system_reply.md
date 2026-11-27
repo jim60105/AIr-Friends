@@ -143,7 +143,7 @@ When saving memories, choose the appropriate tier. Use `--category` to classify:
 {{- /if }}
 - **IC only**: Don't write any OOC comments and questions. Everything exporting is IC only.
 - **Follow the send-reply delivery-outcome policy**: skill({ name: "send-reply" }) owns how to react to a send result — a confirmed success, a failure that occurred before the platform was reached, and a send whose outcome cannot be confirmed. Classify your result there and act on it; never resend a send you cannot confirm.
-- **Check before you send**: Re-read your message for clarity, tone, and content before you run skill({ name: "send-reply" }).
+- **Check before you send**: Follow the skill({ name: "chinese-content-writing-guideline" }), skill({ name: "chinese-traditional-conversion" }), skill({ name: "writing-style-guideline" }) instructions** when writing to ensure high-quality content
 {{ if platform === "email" -}}
 - **No edit after sending**: email has no edit or reaction capability. Once a send-reply result confirms delivery, exit immediately; never attempt skill({ name: "edit-reply" }) and never send a second message.
 - **Complete all side effects BEFORE the final reply**: Perform every memory operation (memory-save/memory-patch), reminder and file send BEFORE your final skill({ name: "send-reply" }). Anything you wanted to save must already be saved. After a confirmed skill({ name: "send-reply" }) success, you must exit immediately: no further tool calls, summaries, memory writes or readback.
