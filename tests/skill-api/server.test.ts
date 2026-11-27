@@ -2490,6 +2490,44 @@ function lintUnavailable(): OutboundLint {
   };
 }
 
+test("SkillAPIServer - a lint rejection's diagnostic never reaches the session audit", async () => {
+  const sentinel = "SENTINEL_OUTBOUND_LINT_DIAGNOSTIC_DO_NOT_AUDIT";
+  const harness = await createEmailServerHarness({
+    port: 3211,
+    platform: "discord",
+    outboundLint: lintRejecting({
+      data: { exitCode: 1, truncated: true, diagnostic: sentinel },
+    }),
+  });
+  try {
+    const { SessionAuditWriter } = await import("@core/audit-logger.ts");
+    const auditDir = `${harness.tempDir}/audit`;
+    const writer = new SessionAuditWriter(auditDir, "discord", "123", harness.sessionId, {
+      enabled: true,
+      retentionDays: 7,
+      hashContent: false,
+      includedPhases: [],
+    });
+    harness.sessionRegistry.setAuditWriter(harness.sessionId, writer);
+
+    const response = await harness.post("send-reply", { message: "Rejected draft" });
+    assertEquals(response.status, 400);
+    const body = await response.json() as {
+      code?: string;
+      data?: { diagnostic?: string };
+    };
+    assertEquals(body.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(body.data?.diagnostic, sentinel);
+
+    const auditPath = `${auditDir}/discord/123/${harness.sessionId}.jsonl`;
+    const audit = await fsp.readFile(auditPath, "utf8");
+    assertEquals(audit.includes(sentinel), false);
+    assertEquals(audit.includes("diagnostic"), false);
+  } finally {
+    await harness.dispose();
+  }
+});
+
 async function waitForCondition(
   predicate: () => boolean,
   label: string,
