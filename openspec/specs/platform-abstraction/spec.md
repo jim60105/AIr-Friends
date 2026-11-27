@@ -514,7 +514,9 @@ The `EventRouter` SHALL route `NormalizedEvent` instances to registered handlers
 - **THEN** the system SHALL catch and log the error without propagating it to the caller
 
 #### Scenario: Predefined condition helpers
-- The system SHALL provide the following reusable `RouteCondition` factories:
+- **GIVEN** the router's exported reusable `RouteCondition` factories
+- **WHEN** a route condition is built with one of them
+- **THEN** it SHALL match events as follows:
   - `isDmEvent` — matches events where `isDm` is `true`
   - `isGuildEvent` — matches events where `isDm` is `false` and `guildId` is truthy
   - `isPlatform(...platforms)` — matches events whose `platform` is in the given list
