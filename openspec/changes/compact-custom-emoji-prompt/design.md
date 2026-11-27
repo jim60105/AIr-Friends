@@ -20,15 +20,15 @@ In `src/core/context-assembler.ts`, implement the row selection inside `formatEm
 
 1. Compare `T === R` first. Emit `R` for a shared value such as `:wave:`. If an equal pair has a Discord-shaped `R`, use the existing explicit override form `R | text: T` to disambiguate it from a static wrapper. The current adapters do not produce that pair.
 2. For a whole Discord-shaped key (ASCII letters, digits or underscores, a colon, then one or more decimal digits), compare `T` to `<:${R}>` and `<a:${R}>` literally. Emit `R` for the first match and `R (animated)` for the second. Use the wrapper match rather than `emoji.name`, `platformId` or `animated` to decide the output. Keep IDs as strings.
-3. For every other unequal pair, emit `R | text: T`. Preserve both fields byte-for-byte, including an override with a nonmatching Discord wrapper or a wrapper whose reaction key has a different shape. Input emoji values are the single-line strings supplied by the existing adapters; no escaping protocol or adapter validation is added.
+3. For every other unequal pair, emit `R | text: T`. Preserve both fields byte-for-byte, including an override with a nonmatching Discord wrapper or a wrapper whose reaction key has a different shape. The row format assumes a platform reaction token and a single-line text value. It adds no escaping protocol or adapter validation.
 
-Append ` (reaction restricted: sensitive, role-restricted)` after the row body when both restrictions apply. Include `sensitive` only for `isSensitive` and `role-restricted` only for a nonempty `roleIdsThatCanBeUsedThisEmojiAsReaction`. Emit no restriction annotation for `localOnly` or an empty role array alone. Keep flags in that order. Example rows:
+Put the restriction annotation after `R` and any `(animated)` marker, before ` | text: ` when present. Include `sensitive` only for `isSensitive` and `role-restricted` only for a nonempty `roleIdsThatCanBeUsedThisEmojiAsReaction`. Emit no restriction annotation for `localOnly` or an empty role array alone. Keep flags in that order. Everything after ` | text: ` is literal text, including an annotation-looking suffix. Example rows:
 
 ```text
 catawe:876320271831793744
 wave_anim:223456789012345678 (animated)
 :wave:
-wave:876320271831793744 | text: <:other_wave:223456789012345678> (reaction restricted: sensitive, role-restricted)
+wave:876320271831793744 (reaction restricted: sensitive, role-restricted) | text: <:other_wave:223456789012345678>
 ```
 
 This keeps the recipe's copy operation as it was before: the adapter owns the argument. Deriving the reaction argument from text markup would make that recipe depend on reversing a presentation format.
@@ -37,13 +37,13 @@ This keeps the recipe's copy operation as it was before: the adapter owns the ar
 
 Retain the existing `Map` grouping by `emoji.category ?? "Uncategorized"`, in first-seen category order and source order within each group. Do not sort or deduplicate names. Suppress `### Uncategorized` only when that group is the sole input group, even if budget later removes every named group.
 
-Estimate the fixed prefix (section heading and shared legend) and any fixed trailing newline once with `estimateTokens()`. For each group, hold its blank-line separator and optional heading until the first complete row fits. Estimate that first row with its group prefix; estimate later rows with their leading newline. Append only admitted fragments and join once. Use the same fragments for estimation and emission. Separate estimates round up, so the sum can be conservative without rescanning accepted rows. If a row does not fit, end that group's scan and try the next group with the unchanged remaining budget. Stop after 50 admitted rows across all groups. Return `""` for empty input or when no row was admitted; emit no heading for a group that contributed no rows.
+Estimate the fixed prefix (`## Available Custom Emojis` and the shared legend) and fixed trailing newline once with `estimateTokens()`. For each group, hold its blank-line separator and optional heading until the first complete row fits. Estimate that first row with its group prefix; estimate later rows with their leading newline. Append only admitted fragments and join once. Use the same fragments for estimation and emission. Separate estimates round up, so the sum can be conservative without rescanning accepted rows. If a row does not fit, end that group's scan and try the next group with the unchanged remaining budget. Stop after 50 admitted rows across all groups. Return `""` for empty input or when no row was admitted; emit no heading for a group that contributed no rows.
 
 Keep `formatContext()` and the spontaneous call site as they are. An unbudgeted spontaneous call still uses the 50-row cap and no reply-budget cutoff. The one-line estimate is admission accounting; it does not replace the unrelated assembly-time aggregate estimates.
 
 ### Align the skill examples with the catalog
 
-In `skills/react-message/SKILL.md`, update Critical Rule 5, the `--emoji` explanation and the Discord and Misskey custom examples. In commands, use the first value from the example row as the argument. Omit `(animated)`, `| text: …` and restriction notes from `--emoji`. Preserve the distinction between Discord `name:id` and Misskey `:name:`. Keep the Unicode character example and the existing guidance on optional use, at most one reaction, no delay for discovery and platform restrictions. Keep script and session placeholders unchanged. A restricted emoji may be rejected or stored differently; an exact value does not change platform policy.
+In `skills/react-message/SKILL.md`, update Critical Rule 5, the `--emoji` explanation and the Discord and Misskey custom examples. Pair each custom command with its example row in the same fence. Use the first value from the example row as the argument. Omit `(animated)`, `| text: …` and restriction notes from `--emoji`. Preserve the distinction between Discord `name:id` and Misskey `:name:`. Keep the Unicode character example and the existing guidance on optional use, at most one reaction, no delay for discovery and platform restrictions. Keep script and session placeholders unchanged. A restricted emoji may be rejected or stored differently; an exact value does not change platform policy.
 
 ### Prompt Copy Review
 
@@ -51,7 +51,7 @@ This review is human-only. Read the rendered legend in one reply and one spontan
 
 Starting legend, to review in context:
 
-> Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, use `| text:` when present. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.
+> Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, copy everything after `| text:` when present. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.
 
 Check that the examples label the platforms accurately and omit annotations from commands. Read the restriction and no-discovery-delay advice in place. The review does not judge model compliance or live platform delivery, and automated tests should not freeze this prose.
 
