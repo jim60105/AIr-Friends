@@ -485,6 +485,9 @@ test("Completed is recorded only after the session's in-flight side effects sett
       } as unknown as SkillContext,
     );
     assertEquals(reply.success, true);
+    // The Skill API server publishes the confirmed receipt on the registered
+    // session after a successful send; the orchestrator reads that object.
+    harness.sessionRegistry.markReplySent(session.id);
     session.inflightSideEffects = 1;
     finalizingSession = session;
     return { stopReason: "end_turn" } as PromptResponse;
@@ -627,6 +630,8 @@ test("Interrupted turns record review-required, even when a reply was delivered"
   // interrupted turn — its outcome cannot be declared terminal.
   const perSpawn = await createHarness();
   perSpawn.setScript(async ({ channelId }) => {
+    const session = perSpawn.sessionRegistry.getAll().find((s) => s.channelId === channelId);
+    assert(session, "the session must be registered while its prompt runs");
     await perSpawn.skillRegistry.getReplyHandler().handleSendReply(
       { message: "delivered reply" },
       {
@@ -639,6 +644,10 @@ test("Interrupted turns record review-required, even when a reply was delivered"
         platformAdapter: perSpawn.adapter,
       } as unknown as SkillContext,
     );
+    // The Skill API server publishes the confirmed receipt on the registered
+    // session; the cancelled stop reason below must still keep the outcome
+    // terminal-uncertain even when orchestration sees that receipt.
+    perSpawn.sessionRegistry.markReplySent(session.id);
     return { stopReason: "cancelled" } as PromptResponse;
   });
   try {

@@ -706,6 +706,9 @@ test("A user reply still produces its conversation summary turn", async () => {
         } as unknown as SkillContext,
       );
       assertEquals(result.success, true);
+      // The Skill API server publishes the confirmed receipt on the registered
+      // session after a successful send; the orchestrator reads that object.
+      harness.sessionRegistry.markReplySent(s.id);
     }, { event });
 
     assertEquals(prompts, 2, "the main turn plus the summary turn");
