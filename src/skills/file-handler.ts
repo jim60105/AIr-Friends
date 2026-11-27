@@ -7,7 +7,9 @@ import { filesSentTotal } from "@utils/metrics.ts";
 import type { SkillContext, SkillHandler, SkillResult } from "./types.ts";
 import type { SendFilePayload } from "../types/platform.ts";
 import type { SendFileSkillConfig } from "../types/config.ts";
-import { stripXmlTags, unescapeNewlines } from "./reply-handler.ts";
+import { isOutboundLintPlatform, stripXmlTags, unescapeNewlines } from "./reply-handler.ts";
+import type { OutboundLint } from "./outbound-lint.ts";
+import { sessionStagingDir } from "@core/session-staging.ts";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { isNotFoundError } from "../utils/fs-compat.ts";
@@ -22,7 +24,10 @@ function escapeRegExp(s: string): string {
 }
 
 export class FileHandler {
-  constructor(private readonly config: SendFileSkillConfig) {}
+  constructor(
+    private readonly config: SendFileSkillConfig,
+    private readonly outboundLint?: OutboundLint,
+  ) {}
 
   handleSendFile: SkillHandler = async (
     parameters: Record<string, unknown>,
@@ -145,7 +150,31 @@ export class FileHandler {
       };
     }
 
-    // 6. Read all files (still before any platform call — preflight all-or-nothing)
+    // 6. Caption content pipeline — identical to send-reply (strip XML tags,
+    //    then unescape literal \n) so captions render like reply messages. It
+    //    runs before any attachment byte is read, and the checked/staged file
+    //    is authoritative over the posted caption.
+    let comment = caption !== undefined ? unescapeNewlines(stripXmlTags(caption)) : undefined;
+    if (
+      this.outboundLint &&
+      isOutboundLintPlatform(context) &&
+      (caption !== undefined || parameters.captionFilePath !== undefined)
+    ) {
+      const source = await this.outboundLint.readSource({
+        text: caption ?? "",
+        payloadPath: parameters.captionFilePath,
+        workspaceTmpRoot: context.workspace.tmpPath,
+        stagingRoot: sessionStagingDir(context.workspace, context.sessionId),
+      });
+      if ("failure" in source) return source.failure;
+      comment = unescapeNewlines(stripXmlTags(source.raw));
+      if (comment.length > 0) {
+        const lint = await this.outboundLint.run(source);
+        if (!lint.ok) return lint.result;
+      }
+    }
+
+    // 7. Read all files (still before any platform call — preflight all-or-nothing)
     const files: SendFilePayload[] = [];
     for (const { filePath, fullPath } of validated) {
       try {
@@ -166,10 +195,6 @@ export class FileHandler {
         return { success: false, error: `Failed to read file: ${msg}` };
       }
     }
-
-    // 7. Caption content pipeline — identical to send-reply (strip XML tags,
-    //    then unescape literal \n) so captions render like reply messages.
-    const comment = caption !== undefined ? unescapeNewlines(stripXmlTags(caption)) : undefined;
 
     // 8. Send files via platform adapter
     const result = await context.platformAdapter.sendFile(

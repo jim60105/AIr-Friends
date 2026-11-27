@@ -1,14 +1,16 @@
 #!/usr/bin/env -S bun run --no-env-file --no-install --config=/opt/air/skill-bunfig.toml
 
 import { parseArgs } from "node:util";
+import fsp from "node:fs/promises";
 import {
   callSkillApi,
   exitWithError,
   outputResult,
   parseBaseArgs,
+  snapshotSkillIdentity,
   SkillSessionUnresolvedError,
 } from "../../lib/client.ts";
-import { PayloadError, readPayloadArg } from "../../lib/payload.ts";
+import { PayloadError, readPayloadFile } from "../../lib/payload.ts";
 
 export interface SendReplyArgs {
   sessionId?: string;
@@ -37,8 +39,11 @@ async function main() {
   try {
     const { sessionId, apiUrl } = parseBaseArgs(argv);
 
-    const message = await readPayloadArg(argv, "message", {
-      sessionId,
+    // Resolve the owning session + JWT ONCE, before the asynchronous payload read.
+    const identity = snapshotSkillIdentity();
+    const message = await readPayloadFile(argv, "message", {
+      sessionId: identity?.sessionId ?? sessionId,
+      requireSessionMatch: identity !== undefined,
       alias: "m",
       fileName: "reply.md",
       example: `Use the literal skill-script root rendered in your system prompt for the script ` +
@@ -48,10 +53,21 @@ async function main() {
 
     // Call API
     const result = await callSkillApi(apiUrl, "send-reply", sessionId, {
-      message,
-    });
+      message: message?.content,
+      messageFilePath: message?.path,
+    }, identity);
 
     outputResult(result);
+
+    // Consume the payload only after a successful response; a rejected draft
+    // must stay editable in place for a same-turn retry.
+    if (result.success && message !== undefined) {
+      try {
+        await fsp.unlink(message.path);
+      } catch {
+        // Ignore deletion failures.
+      }
+    }
 
     if (!result.success) {
       process.exit(1);

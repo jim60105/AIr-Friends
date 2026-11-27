@@ -1,14 +1,16 @@
 #!/usr/bin/env -S bun run --no-env-file --no-install --config=/opt/air/skill-bunfig.toml
 
 import { parseArgs } from "node:util";
+import fsp from "node:fs/promises";
 import {
   callSkillApi,
   exitWithError,
   outputResult,
   parseBaseArgs,
+  snapshotSkillIdentity,
   SkillSessionUnresolvedError,
 } from "../../lib/client.ts";
-import { PayloadError, readPayloadArg } from "../../lib/payload.ts";
+import { PayloadError, readPayloadFile } from "../../lib/payload.ts";
 
 export interface EditReplyArgs {
   sessionId?: string;
@@ -45,8 +47,11 @@ async function main() {
       exitWithError("Missing required argument: --message-id");
     }
 
-    const message = await readPayloadArg(argv, "message", {
-      sessionId,
+    // Resolve the owning session + JWT ONCE, before the asynchronous payload read.
+    const identity = snapshotSkillIdentity();
+    const message = await readPayloadFile(argv, "message", {
+      sessionId: identity?.sessionId ?? sessionId,
+      requireSessionMatch: identity !== undefined,
       alias: "m",
       fileName: "reply.md",
       example: `Use the literal skill-script root rendered in your system prompt (never a $HOME expression): <skill root rendered in your system prompt>/edit-reply/scripts/edit-reply.ts ` +
@@ -56,10 +61,19 @@ async function main() {
 
     const result = await callSkillApi(apiUrl, "edit-reply", sessionId, {
       messageId,
-      message,
-    });
+      message: message?.content,
+      messageFilePath: message?.path,
+    }, identity);
 
     outputResult(result);
+
+    if (result.success && message !== undefined) {
+      try {
+        await fsp.unlink(message.path);
+      } catch {
+        // Ignore deletion failures.
+      }
+    }
 
     if (!result.success) {
       process.exit(1);

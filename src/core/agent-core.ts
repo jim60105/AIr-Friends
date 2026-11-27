@@ -13,6 +13,7 @@ import { IdentityRegistry } from "./identity-registry.ts";
 import { ReminderStore } from "./reminder-store.ts";
 import { ReplyPolicyEvaluator } from "./reply-policy.ts";
 import { SkillRegistry } from "@skills/registry.ts";
+import { createOutboundLint } from "@skills/outbound-lint.ts";
 import { SessionRegistry } from "../skill-api/session-registry.ts";
 import { SkillAPIServer } from "../skill-api/server.ts";
 import { AgentProcessPool } from "./agent-process-pool.ts";
@@ -89,6 +90,10 @@ export class AgentCore {
     });
 
     // Initialize skill registry
+    const outboundChecks = config.skills?.outboundLint?.checks;
+    const outboundLint = outboundChecks
+      ? createOutboundLint(outboundChecks, process.cwd())
+      : undefined;
     let reminderStore: ReminderStore | undefined;
     if (config.reminders?.enabled) {
       reminderStore = new ReminderStore(config.reminders.persistPath);
@@ -102,6 +107,7 @@ export class AgentCore {
       config.memory.recall,
       undefined,
       this.identityRegistry,
+      outboundLint,
     );
     const skillRegistry = this.skillRegistry;
 

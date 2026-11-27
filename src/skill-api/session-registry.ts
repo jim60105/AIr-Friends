@@ -389,17 +389,6 @@ export class SessionRegistry {
   }
 
   /**
-   * Unmark reply sent (for rollback when execution fails)
-   */
-  unmarkReplySent(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (session) {
-      session.replySent = false;
-      logger.debug("Reply unmarked (rollback) for session {sessionId}", { sessionId });
-    }
-  }
-
-  /**
    * Mark that at least one file was delivered in this session (session-scoped
    * response state, read by the orchestrator's missing-response check).
    * Returns true if the session exists.

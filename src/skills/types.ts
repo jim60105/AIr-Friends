@@ -234,6 +234,11 @@ export interface MemoryExportParams {
  */
 export interface SendReplyParams {
   message: string;
+  /**
+   * Absolute path of the agent-staged reply payload. When present on a covered
+   * platform it is the authoritative source checked and delivered.
+   */
+  messageFilePath?: string;
   attachments?: Array<{
     type: "image" | "file";
     url: string;
@@ -294,6 +299,11 @@ export interface EditReplyParams {
   messageId: string;
   /** New message content */
   message: string;
+  /**
+   * Absolute path of the agent-staged reply payload. When present on a covered
+   * platform it is the authoritative source checked and delivered.
+   */
+  messageFilePath?: string;
 }
 
 /**

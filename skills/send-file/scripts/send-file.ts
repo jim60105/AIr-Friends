@@ -1,14 +1,16 @@
 #!/usr/bin/env -S bun run --no-env-file --no-install --config=/opt/air/skill-bunfig.toml
 
 import { parseArgs } from "node:util";
+import fsp from "node:fs/promises";
 import {
   callSkillApi,
   exitWithError,
   outputResult,
   parseBaseArgs,
+  snapshotSkillIdentity,
   SkillSessionUnresolvedError,
 } from "../../lib/client.ts";
-import { PayloadError, readPayloadArg } from "../../lib/payload.ts";
+import { PayloadError, readPayloadFile } from "../../lib/payload.ts";
 
 export interface SendFileArgs {
   sessionId?: string;
@@ -66,8 +68,11 @@ async function main() {
       );
     }
 
-    const caption = await readPayloadArg(argv, "caption", {
-      sessionId,
+    // Resolve the owning session + JWT ONCE, before the asynchronous payload read.
+    const identity = snapshotSkillIdentity();
+    const caption = await readPayloadFile(argv, "caption", {
+      sessionId: identity?.sessionId ?? sessionId,
+      requireSessionMatch: identity !== undefined,
       alias: "c",
       required: false,
       fileName: "caption.md",
@@ -79,10 +84,19 @@ async function main() {
 
     const result = await callSkillApi(apiUrl, "send-file", sessionId, {
       filePaths,
-      caption: caption ?? undefined,
-    });
+      caption: caption?.content,
+      ...(caption === undefined ? {} : { captionFilePath: caption.path }),
+    }, identity);
 
     outputResult(result);
+
+    if (result.success && caption !== undefined) {
+      try {
+        await fsp.unlink(caption.path);
+      } catch {
+        // Ignore deletion failures.
+      }
+    }
 
     if (!result.success) {
       process.exit(1);

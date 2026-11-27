@@ -10,6 +10,12 @@ import type { SessionAuditWriter } from "@core/audit-logger.ts";
 import { sha256Hash } from "@utils/hash.ts";
 import { EMAIL_AUDIT_PLATFORM } from "../types/audit.ts";
 import {
+  OUTBOUND_LINT_REJECTED,
+  OUTBOUND_LINT_REJECTED_ERROR,
+  OUTBOUND_LINT_UNAVAILABLE,
+  OUTBOUND_LINT_UNAVAILABLE_ERROR,
+} from "@skills/outbound-lint.ts";
+import {
   commandWithoutFdRedirects,
   containsShellOperators,
   containsUnquotedShellExpansion,
@@ -54,6 +60,97 @@ import {
 } from "./filesystem-policy.ts";
 import { matchScriptEntrypoint, type SkillAutoApproveList } from "./skill-inventory.ts";
 import { normalizeOmpDestructivePermissionInput } from "./omp/destructive-ingress.ts";
+
+/**
+ * A failed tool update carrying one canonical Skill API lint result line is a
+ * log-privacy projection, not an authorization decision. Recognition is
+ * line-anchored and field-ordered: only a line starting at column 0 with the
+ * serialized `success`/`error`/`code` prefix qualifies, and the captured error
+ * value must equal the exported fixed string for the captured code.
+ */
+const OUTBOUND_LINT_LINE_PREFIX =
+  /^\{"success":false,"error":"([^"\\]*)","code":"(SKILL_OUTBOUND_LINT_(?:REJECTED|UNAVAILABLE))"(.*)$/s;
+const OUTBOUND_LINT_REJECTED_NO_DIAGNOSTIC =
+  /^,"data":\{"exitCode":-?\d+,"truncated":(?:true|false)\}(?:,"statusCode":\d+)?\}$/;
+const OUTBOUND_LINT_REJECTED_WITH_DIAGNOSTIC =
+  /^,"data":\{"exitCode":-?\d+,"truncated":(?:true|false),"diagnostic":"(?:[^"\\]|\\.)*"\}(?:,"statusCode":\d+)?\}$/;
+const OUTBOUND_LINT_REJECTED_CLIPPED =
+  /^,"data":\{"exitCode":-?\d+,"truncated":(?:true|false),"diagnostic":"(?:[^"\\]|\\.)*(?:\\[\s\S]?)?$/;
+const OUTBOUND_LINT_UNAVAILABLE_REMAINDER = /^(?:,"statusCode":\d+)?\}$/;
+
+function outboundLintCandidateStrings(update: acp.ToolCallUpdate): string[] {
+  const candidates: string[] = [];
+  const rawOutput = update.rawOutput as unknown;
+  if (typeof rawOutput === "object" && rawOutput !== null && !Array.isArray(rawOutput)) {
+    const raw = rawOutput as Record<string, unknown>;
+    if (Array.isArray(raw.content)) {
+      for (const entry of raw.content) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const record = entry as Record<string, unknown>;
+        if (record.type === "text" && typeof record.text === "string") {
+          candidates.push(record.text);
+        }
+      }
+    }
+    if (typeof raw.error === "string") candidates.push(raw.error);
+    if (typeof raw.output === "string") candidates.push(raw.output);
+    const metadata = raw.metadata;
+    if (typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)) {
+      const output = (metadata as Record<string, unknown>).output;
+      if (typeof output === "string") candidates.push(output);
+    }
+  }
+
+  const content = "content" in update ? update.content : undefined;
+  if (Array.isArray(content)) {
+    for (const entry of content) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const inner = (entry as Record<string, unknown>).content;
+      if (typeof inner !== "object" || inner === null) continue;
+      const text = inner as Record<string, unknown>;
+      if (text.type === "text" && typeof text.text === "string") {
+        candidates.push(text.text);
+      }
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Recognize a canonical lint result on a failed tool update and return its
+ * stable code. Anything else (a near-match with a different error value,
+ * trailing text, or a mismatched shape) returns `undefined`, so the caller
+ * keeps the existing detailed failure branch.
+ */
+export function classifyOutboundLintToolUpdate(
+  update: acp.ToolCallUpdate,
+): { code: string } | undefined {
+  for (const candidate of outboundLintCandidateStrings(update)) {
+    for (const line of candidate.split(/\r?\n/)) {
+      const prefix = OUTBOUND_LINT_LINE_PREFIX.exec(line);
+      if (!prefix) continue;
+
+      const [, error, code, remainder] = prefix;
+      if (code === OUTBOUND_LINT_REJECTED) {
+        if (error !== OUTBOUND_LINT_REJECTED_ERROR) continue;
+        if (
+          OUTBOUND_LINT_REJECTED_NO_DIAGNOSTIC.test(remainder) ||
+          OUTBOUND_LINT_REJECTED_WITH_DIAGNOSTIC.test(remainder) ||
+          OUTBOUND_LINT_REJECTED_CLIPPED.test(remainder)
+        ) {
+          return { code };
+        }
+        continue;
+      }
+      if (code !== OUTBOUND_LINT_UNAVAILABLE) continue;
+      if (error !== OUTBOUND_LINT_UNAVAILABLE_ERROR) continue;
+      if (OUTBOUND_LINT_UNAVAILABLE_REMAINDER.test(remainder)) {
+        return { code };
+      }
+    }
+  }
+  return undefined;
+}
 
 /**
  * Read-extension allowlist for `readTextFile` (F4). Intentionally BROADER than the
@@ -1829,6 +1926,21 @@ export class ChatbotClient implements acp.Client {
             },
           );
         } else if (update.status === "failed") {
+          const outboundLint = classifyOutboundLintToolUpdate(update);
+          if (outboundLint) {
+            // Canonical Skill API lint result: metadata-only ERROR entry. No raw
+            // output, error field, exit code, checker text, or full update.
+            this.logger.error(
+              "Tool call {id} failed (status: {status}, classification: {classification}, code: {code})",
+              {
+                id: update.toolCallId,
+                status: update.status,
+                classification: "outbound_lint",
+                code: outboundLint.code,
+              },
+            );
+            break;
+          }
           // ACP SDK may include error details in various fields
           const updateAny = update as Record<string, unknown>;
           if (updateAny.output) {
