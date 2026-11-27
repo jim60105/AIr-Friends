@@ -1977,6 +1977,20 @@ export class SessionOrchestrator {
                 maxRetries: retryStrategy.maxRetries,
                 reason: "outbound_lint_rejection",
               });
+              // The audit await is a yield point: a background delivery may
+              // have landed, the session may have been replaced, or the turn
+              // may have been fenced meanwhile. Never prompt on stale evidence.
+              if (!this.chatCorrectionStillEligible(emailSession!)) {
+                receipts = this.chatReceipts(emailSession);
+                replySent = receipts.replySent;
+                reactionSent = receipts.reactionSent;
+                fileSent = receipts.fileSent;
+                hasResponded = this.hasChatResponded(
+                  emailSession,
+                  hasEmailSubmitted(emailAccounting),
+                );
+                break;
+              }
               // No clearReplyState here: the existing reply ledger is not this
               // turn's receipt and the exceptional branch must not reset it.
               const retryResponse = await this.sendRetryPrompt(

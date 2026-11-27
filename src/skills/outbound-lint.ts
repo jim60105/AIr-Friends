@@ -416,59 +416,50 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
   }
 
   if (primaries.length === 0) {
-    let fallback: { label: string; line: string } | undefined;
+    const lines: string[] = [];
     for (const state of rejecting) {
       const line = remainingRawLines(state)[0];
-      if (line !== undefined) {
-        fallback = { label: clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text, line };
-        break;
+      if (line === undefined) continue;
+      const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text;
+      const candidate = `[${label}]\n${line}`;
+      if (fits([...lines, candidate].join("\n"))) lines.push(candidate);
+      else {
+        const clipped = clipToFit(candidate, (value) => fits([...lines, value].join("\n")));
+        if (clipped.text.length > 0) lines.push(clipped.text);
+        lost = true;
       }
     }
-    if (fallback === undefined) return { truncated: lost };
-    const clipped = clipToFit(
-      `[${fallback.label}]\n${fallback.line}`,
-      (candidate) => fits(candidate),
-    );
-    if (clipped.clipped) lost = true;
-    return clipped.text.length === 0 ? { truncated: lost } : {
-      diagnostic: clipped.text,
-      truncated: lost,
-    };
+    if (lines.length === 0) return { truncated: lost };
+    return { diagnostic: lines.join("\n"), truncated: lost };
   }
 
-  const lines: string[] = [];
-  for (let index = 0; index < primaries.length; index++) {
-    const finding = primaries[index];
-    const header = `[${finding.label}] ${finding.location} ${finding.rule}${
+  const headerFor = (finding: RecognizedFinding): string =>
+    `[${finding.label}] ${finding.location} ${finding.rule}${
       finding.fix === undefined ? "" : ` (fix: ${finding.fix})`
     }`;
-    if (index > 0) {
-      const line = header + (finding.detail.length === 0 ? "" : `: ${finding.detail}`);
-      if (fits([...lines, line].join("\n"))) lines.push(line);
-      else lost = true;
+  // Reserve every checker's primary header before spending bytes on detail:
+  // a short later blocker must not be crowded out by the first finding's detail.
+  const selected: RecognizedFinding[] = [];
+  for (const finding of primaries) {
+    const header = headerFor(finding);
+    if (fits([...selected.map(headerFor), header].join("\n"))) selected.push(finding);
+    else lost = true;
+  }
+  const lines: string[] = selected.map(headerFor);
+  for (let index = 0; index < selected.length; index++) {
+    const finding = selected[index];
+    if (finding.detail.length === 0) continue;
+    const line = lines[index];
+    if (fits(`${line}: ${finding.detail}`)) {
+      lines[index] = `${line}: ${finding.detail}`;
       continue;
     }
-
-    // Reserve the FIRST primary finding: label, bounded location and rule (and
-    // any recognized replacement) before any detail, then clip the detail.
-    if (!fits(header)) {
-      // Defensive: the bounded fields normally fit; clip the whole header rather
-      // than emit an over-budget line.
-      lost = true;
-    }
-    let line = fits(header) ? header : clipToFit(header, (candidate) => fits(candidate)).text;
-    const withDetail = () => (finding.detail.length === 0 ? line : `${line}: ${finding.detail}`);
-    if (fits(withDetail())) {
-      line = withDetail();
-    } else if (finding.detail.length > 0) {
-      const clipped = clipToFit(
-        finding.detail,
-        (candidate) => fits(candidate.length === 0 ? line : `${line}: ${candidate}`),
-      );
-      line = clipped.text.length === 0 ? line : `${line}: ${clipped.text}`;
-      lost = true;
-    }
-    lines.push(line);
+    const clipped = clipToFit(
+      finding.detail,
+      (candidate) => fits(candidate.length === 0 ? line : `${line}: ${candidate}`),
+    );
+    if (clipped.text.length > 0) lines[index] = `${line}: ${clipped.text}`;
+    lost = true;
   }
 
   for (const state of rejecting) {

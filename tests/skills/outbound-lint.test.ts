@@ -388,8 +388,11 @@ test("outbound lint - discards an overlong finding tail through the next line", 
     if (result.ok) return;
     const data = result.result.data as Record<string, unknown>;
     const diagnostic = data.diagnostic as string;
+    // This checker's line is not a recognized finding, so the fallback keeps
+    // its raw prefix and clips the tail rather than synthesizing a location.
     assertEquals(diagnostic.includes("L1:1"), false);
-    assertEquals(diagnostic.startsWith("[long.sh]\n"), true);
+    assertEquals(diagnostic.includes("long/rule"), true);
+    assertEquals(diagnostic.startsWith("[long.sh]"), true);
     assertEquals(data.truncated, true);
   } finally {
     removePathSync(root);
@@ -890,6 +893,60 @@ test("outbound lint - fallback setup failure is unavailable", async () => {
   } finally {
     if (previousTmp === undefined) delete process.env["TMPDIR"];
     else process.env["TMPDIR"] = previousTmp;
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - keeps distinct opaque fallback lines and marks any omitted", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const first = writeCheck(root, "first.sh", `/usr/bin/printf 'first opaque\n'\nexit 1`);
+    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'second opaque\n'\nexit 1`);
+
+    const result = await createOutboundLint([first, second], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.truncated, false);
+    assertEquals(
+      data.diagnostic,
+      "[first.sh]\nfirst opaque\n[second.sh]\nsecond opaque",
+    );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - reserves every primary header before detail", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [first/rule] %s\n' "${payload}" "$(/usr/bin/printf 'd%.0s' $(/usr/bin/seq 1 900))"\nexit 1`,
+    );
+    const second = writeCheck(
+      root,
+      "second.sh",
+      `/usr/bin/printf '%s:2:2: ERROR [second/rule] short\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([first, second], root).run({
+      raw: "x",
+      path: payload,
+    });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic.includes("[first.sh] L1:1 first/rule"), true);
+    assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
+    assertEquals(data.truncated, true);
+  } finally {
     removePathSync(root);
   }
 });
