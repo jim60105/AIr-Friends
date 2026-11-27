@@ -2080,8 +2080,8 @@ test.skipIf(
     !(PINNED_BINARY_READY && DUMB_INIT_READY && LOOPBACK_PORT_OBSERVATION.free &&
       TRUSTED_EXTENSION_READY),
 )(
-  `native OMP ${PINNED_OMP_VERSION} outbound lint diagnostic survives native execute ` +
-    `(detected omp: ${DETECTED_OMP_VERSION ?? "none"})`,
+  `native OMP outbound lint diagnostic survives native execute ` +
+    `(pinned ${PINNED_OMP_VERSION}; detected omp: ${DETECTED_OMP_VERSION ?? "none"})`,
   async () => {
     const before = await snapshot();
     const lintFixture = await createNativeLintFixture();
