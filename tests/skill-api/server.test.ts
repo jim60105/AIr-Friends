@@ -3724,6 +3724,16 @@ test("SkillAPIServer - react-message after a file send targets the trigger messa
     assertEquals(fileResponse.status, 200);
     await fileResponse.json();
 
+    // Unauthenticated reaction reaches no platform adapter.
+    const unauthorizedReact = await fetch(`http://localhost:${port}/api/skill/react-message`, {
+      method: "POST",
+      headers: jsonHeaders(),
+      body: JSON.stringify({ sessionId, parameters: { emoji: "👍" } }),
+    });
+    assertEquals(unauthorizedReact.status, 403);
+    await unauthorizedReact.json();
+    assertEquals(reactedMessageId, undefined);
+
     const reactResponse = await fetch(`http://localhost:${port}/api/skill/react-message`, {
       method: "POST",
       headers: jsonHeaders(await makeSessionJwt(sessionRegistry, sessionId)),
