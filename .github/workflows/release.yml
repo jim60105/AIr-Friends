@@ -122,6 +122,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     needs: test
     timeout-minutes: 90
+    # This job only checks out, builds and pushes images. It must not carry the
+    # workflow-level `contents: write` into the build container.
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -167,6 +172,10 @@ jobs:
           build-args: |
             VERSION=${{ steps.extract_version.outputs.VERSION }}
             RELEASE=${{ github.run_number }}
+          # Anonymous GitHub API calls are capped at 60/hour per IP; the browser
+          # unpack stage resolves the latest release through that API.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           cache-from: |
             type=registry,ref=ghcr.io/${{ github.repository_owner }}/air-friends:cache-${{ env.PLATFORM_PAIR }}
           cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/air-friends:cache-${{ env.PLATFORM_PAIR }},mode=max

@@ -55,6 +55,24 @@ test("Containerfile - the unpack stage only invokes the packaging script", () =>
   assert(stage.includes('--build-identity "${VERSION:-EDGE}-${RELEASE:-0}"'));
 });
 
+test("Containerfile - the publishing token is confined to the metadata resolve step", () => {
+  const runs = stageBody("chromium-unpacker").split(/^RUN /m).slice(1);
+  const secretRuns = runs.filter((body) => body.includes("--mount=type=secret,id=github_token"));
+  assertEquals(secretRuns.length, 1, "exactly one RUN may mount the publishing token");
+  assert(
+    secretRuns[0].includes("unpack-chromium.sh resolve"),
+    "the token may only reach the metadata resolve step",
+  );
+  const unpackRun = runs.find((body) => body.includes("--release-json"));
+  assert(unpackRun !== undefined, "the unpack step reads the resolved metadata");
+  // The unpack step downloads, digest-verifies and EXECUTES the browser.
+  assertEquals(
+    unpackRun.includes("--mount=type=secret"),
+    false,
+    "the step that executes the downloaded browser must not see the token",
+  );
+});
+
 test("unpack script - latest release, digest verified before unpacking", () => {
   assert(UNPACK.includes("https://api.github.com/repos/Sparticuz/chromium/releases/latest"));
   assert(UNPACK.includes('asset="chromium-v${version}-pack.${asset_arch}.tar"'));
@@ -73,6 +91,39 @@ test("unpack script - version and license are asserted", () => {
   assert(UNPACK.includes('[[ $reported_version == "Chromium ${major}."* ]]'));
   assert(UNPACK.includes("brotliDecompressSync"));
   assert(UNPACK.includes('echo "${license_sha256}  ${output}/LICENSE" | sha256sum -c -'));
+});
+
+test("unpack script - refuses a credential without echoing it, even under xtrace", () => {
+  // The unpack step downloads, verifies and EXECUTES the upstream browser, so an
+  // inherited GITHUB_TOKEN would be readable by that binary. It must fail closed,
+  // and a traced run must not print the credential while refusing.
+  const sentinel = "must-not-reach-the-browser";
+  const run = Bun.spawnSync(
+    [
+      "bash",
+      "-x",
+      join(REPO_ROOT, "scripts", "browser", "unpack-chromium.sh"),
+      "--release-json",
+      join(REPO_ROOT, "package.json"),
+      "--arch",
+      "amd64",
+      "--license-sha256",
+      "00",
+      "--output",
+      join(REPO_ROOT, "data", "chromium-credential-guard"),
+    ],
+    {
+      cwd: REPO_ROOT,
+      env: { ...process.env, GITHUB_TOKEN: sentinel },
+    },
+  );
+  const output = `${run.stdout.toString()}${run.stderr.toString()}`;
+  assertEquals(run.exitCode, 1);
+  assert(
+    run.stderr.toString().includes("the unpack step must never see a credential"),
+    "the refusal must name the credential hazard",
+  );
+  assertEquals(output.includes(sentinel), false, "xtrace must not echo the credential");
 });
 
 test("Containerfile - browser is installed where agent-browser discovers it", () => {

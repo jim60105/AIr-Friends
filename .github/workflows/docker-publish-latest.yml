@@ -61,6 +61,10 @@ jobs:
           build-args: |
             VERSION=latest
             RELEASE=${{ github.run_number }}
+          # Anonymous GitHub API calls are capped at 60/hour per IP; the browser
+          # unpack stage resolves the latest release through that API.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:cache-${{ env.PLATFORM_PAIR }}
           cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:cache-${{ env.PLATFORM_PAIR }},mode=max
           outputs: |

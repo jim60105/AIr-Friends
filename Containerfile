@@ -92,11 +92,23 @@ ARG CHROMIUM_LICENSE_SHA256=3569040c1b042820ece7d85760a7f12b4ce8e66fa5b10f44252a
 
 COPY --link --chown=0:0 --chmod=0755 scripts/browser/ /scripts/browser/
 
-# `--build-identity` invalidates this layer for every real image build (CI
+# The release metadata is resolved in its OWN layer so the publishing token is
+# confined to a step that runs no downloaded code: the unpack step below
+# downloads, digest-verifies and EXECUTES the browser, so a token there would be
+# readable by an upstream binary. The mount is optional, so a token-less local
+# build still resolves through the anonymous quota.
+#
+# `--build-identity` invalidates these layers for every real image build (CI
 # varies `RELEASE`), so the release is re-resolved instead of reusing an older
 # browser layer. A local rebuild that wants a newer browser must pass a
 # changing `RELEASE` or bypass the cache for this stage.
+RUN --mount=type=secret,id=github_token,required=false \
+    /scripts/browser/unpack-chromium.sh resolve \
+      --build-identity "${VERSION:-EDGE}-${RELEASE:-0}" \
+      --output /chromium-meta
+
 RUN /scripts/browser/unpack-chromium.sh \
+      --release-json /chromium-meta/release.json \
       --arch "${TARGETARCH}" \
       --license-sha256 "${CHROMIUM_LICENSE_SHA256}" \
       --build-identity "${VERSION:-EDGE}-${RELEASE:-0}" \

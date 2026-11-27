@@ -275,7 +275,20 @@ jobs:
           command -v podman || { sudo apt-get update && sudo apt-get install -y podman; }
 
       - name: Build runtime image
-        run: podman build --target final -t air-friends:ci .
+        # The browser unpack stage resolves the latest Chromium release through
+        # the GitHub API, which caps anonymous calls at 60/hour per IP and
+        # answers 403 once a shared runner's quota is spent.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          token_file="$(mktemp "$RUNNER_TEMP/github_token.XXXXXX")"
+          trap 'rm -f "$token_file"' EXIT
+          printf '%s' "$GITHUB_TOKEN" > "$token_file"
+          # The secret is now a file; no process below may inherit the variable.
+          unset GITHUB_TOKEN
+          podman build --target final \
+            --secret id=github_token,src="$token_file" \
+            -t air-friends:ci .
 
       - name: Build test image
         run: podman build -f tests/image/Containerfile --build-arg IMAGE=localhost/air-friends:ci -t air-friends:ci-test .
