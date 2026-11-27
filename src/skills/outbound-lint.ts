@@ -367,11 +367,10 @@ function clipToFit(
  * streams (stdout first), with lines already rendered as a recognized finding
  * omitted.
  */
-function remainingRawLines(state: CheckState): string[] {
+function remainingRawLines(state: CheckState, rendered: ReadonlySet<string>): string[] {
   const prefix = state.stdout.scanner.prefix;
-  // Only the finding that was actually rendered is omitted; a line that looks
+  // Only findings that were actually rendered are omitted; a line that looks
   // like a finding but was not selected still belongs to the fallback output.
-  const rendered = state.stdout.scanner.findingText ?? state.stderr.scanner.findingText;
   const seen = new Set<string>();
   const lines: string[] = [];
   for (const stream of [state.stdout, state.stderr]) {
@@ -381,7 +380,7 @@ function remainingRawLines(state: CheckState): string[] {
       seen.add(key);
       if (line.length >= prefix.length && line.subarray(0, prefix.length).equals(prefix)) {
         const suffix = line.subarray(prefix.length).toString("utf8").replace(/\r$/, "");
-        if (rendered !== undefined && stripAnsiSgr(suffix) === rendered) continue;
+        if (rendered.has(stripAnsiSgr(suffix))) continue;
       }
       lines.push(line.toString("utf8"));
     }
@@ -403,7 +402,7 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
   const fits = (candidate: string | undefined): boolean =>
     rejectionSerializedBytes(candidate, exitCode) <= RESULT_MAX_BYTES;
 
-  const primaries: RecognizedFinding[] = [];
+  const primaries: Array<RecognizedFinding & { readonly text: string }> = [];
   for (const state of rejecting) {
     const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS);
     if (label.clipped) lost = true;
@@ -412,58 +411,94 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     const parsed = parseFinding(text);
     if (parsed === undefined) continue;
     if (parsed.clipped) lost = true;
-    primaries.push({ label: label.text, ...parsed });
+    primaries.push({ label: label.text, text: stripAnsiSgr(text), ...parsed });
   }
 
   if (primaries.length === 0) {
     const lines: string[] = [];
     for (const state of rejecting) {
-      const line = remainingRawLines(state)[0];
-      if (line === undefined) continue;
+      const rawLines = remainingRawLines(state, new Set());
+      if (rawLines.length === 0) continue;
       const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text;
-      const candidate = `[${label}]\n${line}`;
-      if (fits([...lines, candidate].join("\n"))) lines.push(candidate);
+      const header = `[${label}]`;
+      if (fits([...lines, header].join("\n"))) lines.push(header);
       else {
-        const clipped = clipToFit(candidate, (value) => fits([...lines, value].join("\n")));
+        lost = true;
+        continue;
+      }
+      for (const raw of rawLines) {
+        if (fits([...lines, raw].join("\n"))) {
+          lines.push(raw);
+          continue;
+        }
+        const clipped = clipToFit(raw, (value) => fits([...lines, value].join("\n")));
         if (clipped.text.length > 0) lines.push(clipped.text);
         lost = true;
+        break;
       }
     }
     if (lines.length === 0) return { truncated: lost };
     return { diagnostic: lines.join("\n"), truncated: lost };
   }
 
-  const headerFor = (finding: RecognizedFinding): string =>
+  const headerFor = (finding: RecognizedFinding, fix = finding.fix): string =>
     `[${finding.label}] ${finding.location} ${finding.rule}${
-      finding.fix === undefined ? "" : ` (fix: ${finding.fix})`
+      fix === undefined ? "" : ` (fix: ${fix})`
     }`;
-  // Reserve every checker's primary header before spending bytes on detail:
-  // a short later blocker must not be crowded out by the first finding's detail.
-  const selected: RecognizedFinding[] = [];
+  const selected: Array<
+    { finding: RecognizedFinding & { readonly text: string }; header: string }
+  > = [];
+  // Reserve every checker's location and rule before spending bytes on fix,
+  // detail, or later output. A long escape-heavy fix is clipped against the
+  // COMPLETE serialized result rather than the header line alone.
   for (const finding of primaries) {
-    const header = headerFor(finding);
-    if (fits([...selected.map(headerFor), header].join("\n"))) selected.push(finding);
-    else lost = true;
+    const base = headerFor(finding, undefined);
+    if (!fits([...selected.map((entry) => entry.header), base].join("\n"))) {
+      lost = true;
+      continue;
+    }
+    let header = base;
+    if (finding.fix !== undefined) {
+      const complete = headerFor(finding);
+      if (fits([...selected.map((entry) => entry.header), complete].join("\n"))) {
+        header = complete;
+      } else {
+        const clipped = clipToFit(finding.fix, (candidate) =>
+          fits([
+            ...selected.map((entry) => entry.header),
+            headerFor(finding, candidate.length === 0 ? undefined : candidate),
+          ].join("\n")));
+        header = headerFor(finding, clipped.text.length === 0 ? undefined : clipped.text);
+        lost = true;
+      }
+    }
+    selected.push({ finding, header });
   }
-  const lines: string[] = selected.map(headerFor);
+  const lines: string[] = selected.map((entry) => entry.header);
   for (let index = 0; index < selected.length; index++) {
-    const finding = selected[index];
+    const { finding } = selected[index];
     if (finding.detail.length === 0) continue;
     const line = lines[index];
-    if (fits(`${line}: ${finding.detail}`)) {
-      lines[index] = `${line}: ${finding.detail}`;
+    const withDetail = (candidate: string): string[] => {
+      const next = [...lines];
+      next[index] = candidate.length === 0 ? line : `${line}: ${candidate}`;
+      return next;
+    };
+    if (fits(withDetail(finding.detail).join("\n"))) {
+      lines[index] = withDetail(finding.detail)[index];
       continue;
     }
     const clipped = clipToFit(
       finding.detail,
-      (candidate) => fits(candidate.length === 0 ? line : `${line}: ${candidate}`),
+      (candidate) => fits(withDetail(candidate).join("\n")),
     );
     if (clipped.text.length > 0) lines[index] = `${line}: ${clipped.text}`;
     lost = true;
   }
 
+  const rendered = new Set(selected.map((entry) => entry.finding.text));
   for (const state of rejecting) {
-    const rawLines = remainingRawLines(state);
+    const rawLines = remainingRawLines(state, rendered);
     if (rawLines.length === 0) continue;
     const label = `[${clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text}]`;
     if (fits([...lines, label].join("\n"))) lines.push(label);

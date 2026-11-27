@@ -1558,8 +1558,10 @@ async function runOutboundLintCorrectionFailure(shape: "per-spawn" | "pooled"): 
     ledgerBehavior: { reply: "throw" },
   });
   try {
+    let injectedFailure = false;
     h.orchestrator.afterPrompt = (_sessionId, promptText) => {
       if (promptText.includes("outbound message checker BEFORE delivery")) {
+        injectedFailure = true;
         throw new Error("lost transport after the corrective adapter attempt");
       }
     };
@@ -1605,6 +1607,7 @@ async function runOutboundLintCorrectionFailure(shape: "per-spawn" | "pooled"): 
     assertEquals(result.reactionSent, true);
     assertEquals(subject.reactionSent, true);
     assertEquals(subject.replySent, false);
+    assertEquals(injectedFailure, true, "the corrective prompt failure was actually injected");
     assertEquals(
       h.ledger.count("sendReply"),
       1,

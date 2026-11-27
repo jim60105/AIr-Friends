@@ -900,7 +900,11 @@ test("outbound lint - fallback setup failure is unavailable", async () => {
 test("outbound lint - keeps distinct opaque fallback lines and marks any omitted", async () => {
   const root = makeFixtureRoot();
   try {
-    const first = writeCheck(root, "first.sh", `/usr/bin/printf 'first opaque\n'\nexit 1`);
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf 'first opaque\nfirst opaque second\n'\nexit 1`,
+    );
     const second = writeCheck(root, "second.sh", `/usr/bin/printf 'second opaque\n'\nexit 1`);
 
     const result = await createOutboundLint([first, second], root).run({ raw: "x" });
@@ -911,7 +915,7 @@ test("outbound lint - keeps distinct opaque fallback lines and marks any omitted
     assertEquals(data.truncated, false);
     assertEquals(
       data.diagnostic,
-      "[first.sh]\nfirst opaque\n[second.sh]\nsecond opaque",
+      "[first.sh]\nfirst opaque\nfirst opaque second\n[second.sh]\nsecond opaque",
     );
   } finally {
     removePathSync(root);
@@ -946,6 +950,51 @@ test("outbound lint - reserves every primary header before detail", async () => 
     assertEquals(diagnostic.includes("[first.sh] L1:1 first/rule"), true);
     assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
     assertEquals(data.truncated, true);
+    assertEquals(
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      true,
+    );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - clips an escape-heavy fix without dropping a later header", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "payload.md");
+    fs.writeFileSync(payload, "draft");
+    const fix = `FIX${'"\\\\'.repeat(300)}`;
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf '%s:1:1: ERROR [first/rule] detail [fix→%s]\\n' "${payload}" '${fix}'\nexit 1`,
+    );
+    const second = writeCheck(
+      root,
+      "second.sh",
+      `/usr/bin/printf '%s:2:2: ERROR [second/rule] short\\n' "${payload}"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([first, second], root).run({
+      raw: "x",
+      path: payload,
+    });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic.includes("[first.sh] L1:1 first/rule"), true);
+    assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
+    assertEquals(diagnostic.includes("(fix: FIX"), true);
+    assertEquals(diagnostic.includes(fix), false);
+    assertEquals(diagnostic.includes(payload), false);
+    assertEquals(data.truncated, true);
+    assertEquals(
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      true,
+    );
   } finally {
     removePathSync(root);
   }

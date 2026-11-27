@@ -2173,6 +2173,16 @@ test.skipIf(
 
           const line = skillApi.resultLine();
           assert(line.endsWith("\n"), "the CLI line includes its trailing LF");
+          // Native tool output may cap the transcript and attach the full
+          // output separately, so tie the visible bytes to the REAL CLI line
+          // without requiring the complete line (which the cap may omit).
+          const cliPrefix = line.trim().slice(0, 240);
+          assert(
+            modelVisible.includes(cliPrefix),
+            `the first model-visible tool result embeds the real CLI rejection prefix: ${
+              boundedText(modelVisible)
+            }`,
+          );
           const serializedBytes = Buffer.byteLength(line, "utf8");
           assert(
             serializedBytes >= 950 && serializedBytes <= 1_024,
@@ -2207,8 +2217,14 @@ test.skipIf(
               )
             }`,
           );
+          assertEquals(lintUpdate.sessionUpdate, "tool_call_update");
           assertEquals(lintUpdate.status, "failed");
           assertEquals(lintUpdate.lintCode, OUTBOUND_LINT_REJECTED);
+          assertEquals(
+            observation.toolUpdates.filter((update) => update.lintCode !== undefined).length,
+            1,
+            "exactly one real failed update carries the canonical line",
+          );
         } finally {
           if (provider !== undefined) await provider.close().catch(() => {});
           await connector.disconnect().catch(() => {});
