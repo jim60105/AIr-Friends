@@ -4,11 +4,18 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   ALLOWED_READ_EXTENSIONS,
   ChatbotClient,
+  classifyOutboundLintToolUpdate,
   isWithinDir,
   matchesCommandPrefix,
   MAX_PERMISSION_REJECTION_FIELD_LENGTH,
   sanitizeRejectionField,
 } from "@acp/client.ts";
+import {
+  OUTBOUND_LINT_REJECTED,
+  OUTBOUND_LINT_REJECTED_ERROR,
+  OUTBOUND_LINT_UNAVAILABLE,
+  OUTBOUND_LINT_UNAVAILABLE_ERROR,
+} from "@skills/outbound-lint.ts";
 import {
   buildSkillAutoApproveList,
   LITERAL_BUN_RUN,
@@ -8248,6 +8255,216 @@ test("ChatbotClient - request metadata cannot select the OMP decoder", async () 
     assertEquals(await run("opencode", metadata), "reject-1");
     assertEquals(await run(undefined, metadata), "reject-1");
     assertEquals(await run("omp", metadata), "allow-1");
+  } finally {
+    fs.rmSync(tempDir, { recursive: true });
+  }
+});
+
+// --- Outbound lint log-privacy projection (`outbound-lint-log-projection`) ---
+
+function rejectedLine(diagnostic?: string, truncated = false): string {
+  return JSON.stringify({
+    success: false,
+    error: OUTBOUND_LINT_REJECTED_ERROR,
+    code: OUTBOUND_LINT_REJECTED,
+    data: {
+      exitCode: 1,
+      truncated,
+      ...(diagnostic === undefined ? {} : { diagnostic }),
+    },
+  });
+}
+
+test("classifyOutboundLintToolUpdate - recognizes canonical rejected and unavailable lines", () => {
+  assertEquals(
+    classifyOutboundLintToolUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      rawOutput: { content: [{ type: "text", text: rejectedLine() }] },
+    } as unknown as acp.ToolCallUpdate),
+    { code: OUTBOUND_LINT_REJECTED },
+  );
+  assertEquals(
+    classifyOutboundLintToolUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      rawOutput: { content: [{ type: "text", text: rejectedLine("finding text", true) }] },
+    } as unknown as acp.ToolCallUpdate),
+    { code: OUTBOUND_LINT_REJECTED },
+  );
+  // The runtime envelope appends the HTTP statusCode after the data object.
+  assertEquals(
+    classifyOutboundLintToolUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      rawOutput: {
+        content: [{ type: "text", text: rejectedLine().replace(/\}$/, ',"statusCode":400}') }],
+      },
+    } as unknown as acp.ToolCallUpdate),
+    { code: OUTBOUND_LINT_REJECTED },
+  );
+
+  const clipped = rejectedLine("partial diagnostic").replace(/"\}$/, "");
+  assertEquals(
+    classifyOutboundLintToolUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      rawOutput: { error: clipped },
+    } as unknown as acp.ToolCallUpdate),
+    { code: OUTBOUND_LINT_REJECTED },
+  );
+
+  const unavailable = JSON.stringify({
+    success: false,
+    error: OUTBOUND_LINT_UNAVAILABLE_ERROR,
+    code: OUTBOUND_LINT_UNAVAILABLE,
+    statusCode: 503,
+  });
+  for (
+    const rawOutput of [
+      { content: [{ type: "text", text: unavailable }] },
+      { output: unavailable },
+      { metadata: { output: unavailable } },
+    ]
+  ) {
+    assertEquals(
+      classifyOutboundLintToolUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t",
+        status: "failed",
+        rawOutput,
+      } as unknown as acp.ToolCallUpdate),
+      { code: OUTBOUND_LINT_UNAVAILABLE },
+      JSON.stringify(rawOutput),
+    );
+  }
+
+  // ACP content[].content.text carrier.
+  assertEquals(
+    classifyOutboundLintToolUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "t",
+      status: "failed",
+      content: [{ type: "content", content: { type: "text", text: rejectedLine() } }],
+    } as unknown as acp.ToolCallUpdate),
+    { code: OUTBOUND_LINT_REJECTED },
+  );
+});
+
+test("classifyOutboundLintToolUpdate - near-matches keep the existing failure branch", () => {
+  const cases: string[] = [
+    // Different captured error value for the captured code.
+    JSON.stringify({
+      success: false,
+      error: "some other error",
+      code: OUTBOUND_LINT_REJECTED,
+      data: { exitCode: 1, truncated: false },
+    }),
+    // Trailing text after the JSON object.
+    `${rejectedLine()} trailing`,
+    // Mismatched prefix ordering.
+    `{"error":"${OUTBOUND_LINT_REJECTED_ERROR}","success":false,"code":"${OUTBOUND_LINT_REJECTED}"}`,
+    // Wrong shape for the rejected remainder.
+    JSON.stringify({
+      success: false,
+      error: OUTBOUND_LINT_REJECTED_ERROR,
+      code: OUTBOUND_LINT_REJECTED,
+      data: { exitCode: "one", truncated: false },
+    }),
+    // Unavailable with an unexpected extra field.
+    JSON.stringify({
+      success: false,
+      error: OUTBOUND_LINT_UNAVAILABLE_ERROR,
+      code: OUTBOUND_LINT_UNAVAILABLE,
+      data: {},
+    }),
+  ];
+  for (const text of cases) {
+    assertEquals(
+      classifyOutboundLintToolUpdate({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t",
+        status: "failed",
+        rawOutput: { content: [{ type: "text", text }] },
+      } as unknown as acp.ToolCallUpdate),
+      undefined,
+      text,
+    );
+  }
+});
+
+test("ChatbotClient - a canonical lint failure logs metadata only and never checker text", async () => {
+  const tempDir = makeTempDirSync();
+  try {
+    const { logger, infoLogs, errorLogs } = createCapturingLogger();
+    const client = createRegisteredClient(
+      createTestSkillRegistry(),
+      logger,
+      ompClientConfig(tempDir),
+    );
+    const secret = "SECRET-CHECKER-OUTPUT /private/path";
+    const line = rejectedLine(`found: ${secret}`, false);
+
+    await client.sessionUpdate(
+      toolCallUpdateNotification("call-lint", "failed", {
+        content: [{ type: "text", text: line }],
+      }),
+    );
+
+    assertEquals(infoLogs.length, 0);
+    assertEquals(errorLogs.length, 1);
+    assertEquals(
+      errorLogs[0].message,
+      "Tool call {id} failed (status: {status}, classification: {classification}, code: {code})",
+    );
+    assertEquals(errorLogs[0].context, {
+      id: "call-lint",
+      status: "failed",
+      classification: "outbound_lint",
+      code: OUTBOUND_LINT_REJECTED,
+    });
+    assertEquals(JSON.stringify(errorLogs[0]).includes(secret), false);
+    assertEquals(JSON.stringify(errorLogs[0]).includes("diagnostic"), false);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true });
+  }
+});
+
+test("ChatbotClient - a non-failed or non-canonical lint update keeps the detailed branch", async () => {
+  const tempDir = makeTempDirSync();
+  try {
+    const { logger, errorLogs } = createCapturingLogger();
+    const client = createRegisteredClient(
+      createTestSkillRegistry(),
+      logger,
+      ompClientConfig(tempDir),
+    );
+
+    // Completed updates are not classified by the failed-only projection.
+    await client.sessionUpdate(
+      toolCallUpdateNotification("call-completed", "completed", {
+        content: [{ type: "text", text: rejectedLine() }],
+      }),
+    );
+    assertEquals(errorLogs.length, 0);
+
+    // A near-match failed update still reaches the generic detailed branch.
+    const near = JSON.stringify({
+      success: false,
+      error: "other error",
+      code: OUTBOUND_LINT_UNAVAILABLE,
+    });
+    await client.sessionUpdate(
+      toolCallUpdateNotification("call-other", "failed", {
+        content: [{ type: "text", text: near }],
+      }),
+    );
+    assertEquals(errorLogs.length, 1);
+    assertEquals(errorLogs[0].message, "Tool call {id} failed");
   } finally {
     fs.rmSync(tempDir, { recursive: true });
   }

@@ -4,6 +4,7 @@ import { assert, assertEquals, assertExists, assertStringIncludes } from "@std/a
 import { SkillAPIServer } from "../../src/skill-api/server.ts";
 import { SessionRegistry } from "../../src/skill-api/session-registry.ts";
 import { SkillRegistry } from "../../src/skills/registry.ts";
+import type { OutboundLint } from "../../src/skills/outbound-lint.ts";
 import { MemoryStore } from "../../src/core/memory-store.ts";
 import { createSkillJwt } from "../../src/utils/skill-jwt.ts";
 import { WorkspaceManager } from "../../src/core/workspace-manager.ts";
@@ -2235,7 +2236,7 @@ test("SkillAPIServer - memory-search writes memory_operation audit entry", async
 
 function createSendFileRig(
   tempDir: string,
-  options?: { hashContent?: boolean; adapter?: unknown },
+  options?: { hashContent?: boolean; adapter?: unknown; outboundLint?: OutboundLint },
 ) {
   const sessionRegistry = new SessionRegistry();
   const workspaceManager = new WorkspaceManager({
@@ -2248,6 +2249,10 @@ function createSendFileRig(
     undefined,
     undefined,
     { enabled: true, allowedExtensions: [] },
+    undefined,
+    undefined,
+    undefined,
+    options?.outboundLint,
   );
 
   const mockWorkspace = {
@@ -2259,6 +2264,7 @@ function createSendFileRig(
   };
 
   const mockAdapter = options?.adapter ?? {
+    platform: "discord",
     sendFile: () =>
       Promise.resolve({
         success: true,
@@ -2433,6 +2439,226 @@ test("SkillAPIServer - send-file quota not consumed on total failure (rollback)"
     rig.sessionRegistry.stop();
   } finally {
     await fsp.rm(tempDir, { recursive: true });
+  }
+});
+
+// --- Outbound lint accounting (publish-only delivery flags) ---
+
+const REJECTED_RESULT = {
+  success: false,
+  error: "The outbound message checker rejected the staged text",
+  code: "SKILL_OUTBOUND_LINT_REJECTED",
+} as const;
+
+function lintFrom(decide: (raw: string, call: number) => "ok" | "rejected"): OutboundLint {
+  let calls = 0;
+  return {
+    readSource: (input) => Promise.resolve({ raw: input.text }),
+    run: (source) => {
+      calls += 1;
+      const decision = decide(source.raw, calls);
+      if (decision === "rejected") {
+        return Promise.resolve({ ok: false as const, result: { ...REJECTED_RESULT } });
+      }
+      return Promise.resolve({ ok: true as const });
+    },
+  };
+}
+
+/**
+ * A checker whose runs stay pending until the test resolves that exact payload
+ * text, so overlapping requests settle in a chosen order without timers.
+ */
+function gatedLint(): {
+  lint: OutboundLint;
+  started(raw: string): Promise<void>;
+  resolve(raw: string, ok: boolean): void;
+} {
+  const waiters = new Map<string, Array<() => void>>();
+  const gates = new Map<string, (ok: boolean) => void>();
+  const lint: OutboundLint = {
+    readSource: (input) => Promise.resolve({ raw: input.text }),
+    run: (source) => {
+      const { promise, resolve } = Promise.withResolvers<
+        { ok: true } | { ok: false; result: typeof REJECTED_RESULT }
+      >();
+      gates.set(
+        source.raw,
+        (ok) => resolve(ok ? { ok: true } : { ok: false, result: { ...REJECTED_RESULT } }),
+      );
+      for (const waiter of waiters.get(source.raw) ?? []) waiter();
+      waiters.delete(source.raw);
+      return promise;
+    },
+  };
+  return {
+    lint,
+    started: (raw) => {
+      if (gates.has(raw)) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const list = waiters.get(raw) ?? [];
+        list.push(resolve);
+        waiters.set(raw, list);
+      });
+    },
+    resolve: (raw, ok) => {
+      const gate = gates.get(raw);
+      if (gate === undefined) throw new Error(`no pending run for ${raw}`);
+      gate(ok);
+    },
+  };
+}
+
+test("SkillAPIServer - a lint rejection increments the attempt counter but delivers and publishes nothing", async () => {
+  let reject = true;
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3071,
+    outboundLint: lintFrom(() => (reject ? "rejected" : "ok")),
+  });
+  try {
+    const first = await harness.post("send-reply", { message: "first draft" });
+    const firstBody = await first.json() as { success: boolean; code?: string };
+    assertEquals(first.status, 400);
+    assertEquals(firstBody.success, false);
+    assertEquals(firstBody.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(harness.adapter.replies.length, 0);
+    assertEquals(harness.sessionRegistry.hasReplySent(harness.sessionId), false);
+    assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 0);
+
+    // The corrected draft has not consumed the one-reply quota.
+    reject = false;
+    const corrected = await harness.post("send-reply", { message: "corrected draft" });
+    const correctedBody = await corrected.json() as { success: boolean };
+    assertEquals(corrected.status, 200);
+    assertEquals(correctedBody.success, true);
+    assertEquals(harness.adapter.replies.length, 1);
+    assertEquals(harness.sessionRegistry.hasReplySent(harness.sessionId), true);
+    assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 1);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - a late rejection cannot clear another request's published delivery flag", async () => {
+  const gated = gatedLint();
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3072,
+    outboundLint: gated.lint,
+  });
+  try {
+    const successPending = harness.post("send-reply", { message: "accepted" });
+    const rejectionPending = harness.post("send-reply", { message: "rejected" });
+    await Promise.all([gated.started("accepted"), gated.started("rejected")]);
+
+    gated.resolve("accepted", true);
+    const success = await successPending;
+    gated.resolve("rejected", false);
+    const rejection = await rejectionPending;
+
+    const successBody = await success.json() as { success: boolean };
+    await rejection.json();
+    assertEquals(success.status, 200);
+    assertEquals(successBody.success, true);
+    assertEquals(rejection.status, 400);
+    assertEquals(harness.sessionRegistry.hasReplySent(harness.sessionId), true);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - a rejection settling first leaves a later success free to publish", async () => {
+  const gated = gatedLint();
+  const harness = await createEmailServerHarness({
+    platform: "discord",
+    port: 3073,
+    outboundLint: gated.lint,
+  });
+  try {
+    const rejectionPending = harness.post("send-reply", { message: "reject now" });
+    const successPending = harness.post("send-reply", { message: "accept later" });
+    await Promise.all([gated.started("reject now"), gated.started("accept later")]);
+
+    gated.resolve("reject now", false);
+    const rejection = await rejectionPending;
+    gated.resolve("accept later", true);
+    const success = await successPending;
+
+    await rejection.json();
+    await success.json();
+    assertEquals(rejection.status, 400);
+    assertEquals(success.status, 200);
+    assertEquals(harness.sessionRegistry.hasReplySent(harness.sessionId), true);
+    assertEquals(harness.sessionRegistry.getReplyCount(harness.sessionId), 1);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test("SkillAPIServer - a lint-rejected file batch keeps the slot, then the corrected batch delivers once", async () => {
+  const tempDir = await makeTempDir();
+  try {
+    let reject = true;
+    const rig = createSendFileRig(tempDir, {
+      outboundLint: lintFrom(() => (reject ? "rejected" : "ok")),
+    });
+    await fsp.writeFile(`${rig.mockWorkspace.path}/a.txt`, "aaa");
+    const port = 3103;
+    const server = new SkillAPIServer(rig.sessionRegistry, rig.skillRegistry, {
+      port,
+      host: "127.0.0.1",
+    }, TEST_SKILL_SECRET);
+    server.start();
+    await waitForServer(port);
+
+    const callSendFile = async (caption: string) =>
+      fetch(`http://localhost:${port}/api/skill/send-file`, {
+        method: "POST",
+        headers: jsonHeaders(await makeSessionJwt(rig.sessionRegistry, rig.sessionId)),
+        body: JSON.stringify({
+          sessionId: rig.sessionId,
+          parameters: { filePaths: ["a.txt"], caption },
+        }),
+      });
+
+    const rejected = await callSendFile("bad caption");
+    const rejectedBody = await rejected.json() as { code?: string };
+    assertEquals(rejected.status, 400);
+    assertEquals(rejectedBody.code, "SKILL_OUTBOUND_LINT_REJECTED");
+    assertEquals(rig.sessionRegistry.getFileSendCount(rig.sessionId), 0);
+    assertEquals(rig.sessionRegistry.hasFileSent(rig.sessionId), false);
+
+    reject = false;
+    const corrected = await callSendFile("good caption");
+    const correctedBody = await corrected.json() as { success: boolean; error?: string };
+    if (corrected.status !== 200) throw new Error(JSON.stringify(correctedBody));
+    assertEquals(correctedBody.success, true, JSON.stringify(correctedBody));
+    assertEquals(rig.sessionRegistry.getFileSendCount(rig.sessionId), 1);
+    assertEquals(rig.sessionRegistry.hasFileSent(rig.sessionId), true);
+
+    await server.stop();
+    rig.sessionRegistry.stop();
+  } finally {
+    await fsp.rm(tempDir, { recursive: true });
+  }
+});
+
+test("SkillAPIServer - a vanished session is still a 404 before any handler runs", async () => {
+  const harness = await createEmailServerHarness({ platform: "discord", port: 3074 });
+  try {
+    const token = await makeSessionJwt(harness.sessionRegistry, harness.sessionId);
+    harness.sessionRegistry.remove(harness.sessionId);
+    const response = await fetch("http://localhost:3074/api/skill/send-reply", {
+      method: "POST",
+      headers: jsonHeaders(token),
+      body: JSON.stringify({ sessionId: harness.sessionId, parameters: { message: "hello" } }),
+    });
+    await response.text();
+    assertEquals(response.status === 401 || response.status === 404, true);
+    assertEquals(harness.adapter.replies.length, 0);
+  } finally {
+    await harness.dispose();
   }
 });
 
@@ -3634,6 +3860,7 @@ async function createEmailServerHarness(
     mailService?: EmailComposeMailService;
     /** Row 23: bind the session as a scheduled email reminder instead of an inbound one. */
     reminder?: EmailReminderSession;
+    outboundLint?: OutboundLint;
     port: number;
   },
 ): Promise<EmailServerHarness> {
@@ -3658,6 +3885,8 @@ async function createEmailServerHarness(
     } as never,
     undefined,
     options.mailService === undefined ? undefined : { mailService: options.mailService },
+    undefined,
+    options.outboundLint,
   );
   const adapter = capturingAdapter(platform, { reply: options.reply, file: options.file });
   const workspace = {

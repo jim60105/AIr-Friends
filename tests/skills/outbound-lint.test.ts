@@ -1,0 +1,697 @@
+// tests/skills/outbound-lint.test.ts
+//
+// Unit tests for the outbound checker runner and payload-source validation.
+// Fixtures are local executable shell scripts with absolute interpreter/tool
+// paths, because the runner spawns them with an empty environment.
+
+import { assertEquals, assertFalse } from "@std/assert";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { join } from "node:path";
+import { test } from "bun:test";
+import { makeTempDirSync } from "../../src/utils/fs-compat.ts";
+import {
+  createOutboundLint,
+  OUTBOUND_LINT_REJECTED,
+  OUTBOUND_LINT_REJECTED_ERROR,
+  OUTBOUND_LINT_UNAVAILABLE,
+  OUTBOUND_PAYLOAD_INVALID,
+  OUTBOUND_PAYLOAD_MAX_BYTES,
+} from "../../src/skills/outbound-lint.ts";
+
+function makeFixtureRoot(): string {
+  return makeTempDirSync({ prefix: "outbound-lint-" });
+}
+
+function removePathSync(path: string): void {
+  fs.rmSync(path, { recursive: true, force: true });
+}
+
+function writeCheck(root: string, name: string, body: string): string {
+  const path = join(root, name);
+  fs.writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return path;
+}
+
+function read(path: string): string {
+  return fs.readFileSync(path, "utf8");
+}
+
+function exists(path: string): boolean {
+  return fs.existsSync(path);
+}
+
+test("outbound lint - extension selects the argv convention", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const out = join(root, "args.txt");
+    const body = `/usr/bin/printf '%s\\n' "$@" > '${out}'`;
+    const sh = writeCheck(root, "check.sh", body);
+    const bash = writeCheck(root, "check.bash", body);
+    const unknown = writeCheck(root, "check", body);
+    const py = writeCheck(root, "convert.py", body);
+
+    const cases: Array<[string, (args: string[]) => boolean]> = [
+      [sh, (args) => args.length === 1 && args[0].endsWith("/payload.md")],
+      [bash, (args) => args.length === 1 && args[0].endsWith("/payload.md")],
+      [unknown, (args) => args.length === 1 && args[0].endsWith("/payload.md")],
+      [
+        py,
+        (args) => args.length === 2 && args[0] === "--check" && args[1].endsWith("/payload.md"),
+      ],
+    ];
+    for (const [check, matchesArgs] of cases) {
+      fs.rmSync(out, { force: true });
+      const result = await createOutboundLint([check], root).run({ raw: "x" });
+      assertEquals(result.ok, true, check);
+      assertEquals(matchesArgs(read(out).trim().split("\n")), true, check);
+    }
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - empty environment, fixed cwd and no stdin payload", async () => {
+  const root = makeFixtureRoot();
+  const previousSentinel = process.env["OUTBOUND_LINT_DAEMON_SENTINEL"];
+  process.env["OUTBOUND_LINT_DAEMON_SENTINEL"] = "leaked";
+  try {
+    const out = join(root, "observation.txt");
+    const check = writeCheck(
+      root,
+      "observe.sh",
+      `/usr/bin/printf 'env=%s\\ncwd=%s\\n' "\${OUTBOUND_LINT_DAEMON_SENTINEL:-missing}" "$(/bin/pwd)" > '${out}'\n` +
+        `/bin/cat > '${out}.stdin'`,
+    );
+
+    const result = await createOutboundLint([check], root).run({ raw: "payload bytes" });
+
+    assertEquals(result.ok, true);
+    const observed = read(out);
+    assertEquals(observed.includes("env=missing"), true, observed);
+    assertEquals(observed.includes(`cwd=${fs.realpathSync(root)}`), true, observed);
+    assertEquals(read(`${out}.stdin`), "");
+  } finally {
+    if (previousSentinel === undefined) delete process.env["OUTBOUND_LINT_DAEMON_SENTINEL"];
+    else process.env["OUTBOUND_LINT_DAEMON_SENTINEL"] = previousSentinel;
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - every check starts before any is awaited", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const markers = [0, 1, 2].map((index) => join(root, `started-${index}`));
+    const barrier = markers.map((marker) => `[ -f '${marker}' ]`).join(" && ");
+    const checks = markers.map((marker, index) =>
+      writeCheck(
+        root,
+        `barrier-${index}.sh`,
+        `: > '${marker}'\nwhile :; do ${barrier} && break; /usr/bin/sleep 0.01; done`,
+      )
+    );
+
+    const result = await createOutboundLint(checks, root).run({ raw: "x" });
+    assertEquals(result.ok, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - all-zero exits pass", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const checks = [
+      writeCheck(root, "zero.sh", "exit 0"),
+      writeCheck(root, "also-zero.sh", "/usr/bin/true"),
+    ];
+    const result = await createOutboundLint(checks, root).run({ raw: "x" });
+    assertEquals(result.ok, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - rejection reports the first failing configured check", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const failingFive = writeCheck(root, "five.sh", "exit 5");
+    const failingSeven = writeCheck(root, "seven.sh", "exit 7");
+    const result = await createOutboundLint(
+      [writeCheck(root, "zero.sh", "exit 0"), failingFive, failingSeven],
+      root,
+    ).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_REJECTED);
+    assertEquals(result.result.error, OUTBOUND_LINT_REJECTED_ERROR);
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.exitCode, 5);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - an unavailable check outranks a rejection", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const result = await createOutboundLint(
+      [writeCheck(root, "fail.sh", "exit 1"), join(root, "missing-check.sh")],
+      root,
+    ).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+    assertEquals("data" in result.result, false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - merges both streams, labels nonempty blocks and dedupes raw lines", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const first = writeCheck(
+      root,
+      "first.sh",
+      `/usr/bin/printf 'alpha\\nshared\\n'\n/usr/bin/printf 'shared\\nbeta\\n' >&2`,
+    );
+    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'gamma\\n'`);
+    const silent = writeCheck(root, "silent.sh", "exit 2");
+
+    const result = await createOutboundLint([first, second, silent], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.exitCode, 2);
+    assertEquals(
+      data.diagnostic,
+      `[${first}]\nalpha\nshared\nbeta\n[${second}]\ngamma`,
+    );
+    assertEquals(data.truncated, false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - stops before a later line that would exceed 4096 bytes", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const check = writeCheck(
+      root,
+      "verbose.sh",
+      `/usr/bin/printf '%s\\n' "$(/usr/bin/printf 'a%.0s' $(/usr/bin/seq 1 3000))"\n` +
+        `/usr/bin/printf '%s\\n' "$(/usr/bin/printf 'b%.0s' $(/usr/bin/seq 1 3000))"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.truncated, true);
+    const diagnostic = data.diagnostic as string;
+    assertEquals(diagnostic, `[${check}]\n${"a".repeat(3000)}`);
+    assertEquals(Buffer.byteLength(diagnostic, "utf8") <= 4096, true);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a line that exactly fills the budget is kept whole", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const check = join(root, "exact.sh");
+    const label = `[${check}]`;
+    const lineLength = 4096 - Buffer.byteLength(label, "utf8") - 1;
+    writeCheck(
+      root,
+      "exact.sh",
+      `/usr/bin/printf '%s\\n' "$(/usr/bin/printf 'c%.0s' $(/usr/bin/seq 1 ${lineLength}))"\nexit 1`,
+    );
+
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.truncated, false);
+    assertEquals(data.diagnostic, `${label}\n${"c".repeat(lineLength)}`);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - no retained output omits diagnostic", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const check = writeCheck(root, "quiet.sh", "exit 3");
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    const data = result.result.data as Record<string, unknown>;
+    assertEquals(data.exitCode, 3);
+    assertEquals(data.truncated, false);
+    assertEquals("diagnostic" in data, false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a spawn failure is unavailable, never a pass", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const result = await createOutboundLint(
+      [join(root, "does-not-exist.sh"), writeCheck(root, "zero.sh", "exit 0")],
+      root,
+    ).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a signal exit is unavailable", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const check = writeCheck(root, "signal.sh", "kill -TERM $$");
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a .py check with a missing interpreter is unavailable", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const path = join(root, "broken.py");
+    fs.writeFileSync(path, "#!/nonexistent/interpreter\n", { mode: 0o755 });
+    const result = await createOutboundLint([path], root).run({ raw: "x" });
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - deadline settles a check whose helper holds a pipe open", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const helperPid = join(root, "helper.pid");
+    const check = writeCheck(
+      root,
+      "fork.sh",
+      `/usr/bin/sleep 30 & echo $! > '${helperPid}'\nexit 0`,
+    );
+    const started = Date.now();
+    try {
+      const result = await createOutboundLint([check], root).run({ raw: "x" });
+      const elapsed = Date.now() - started;
+
+      assertEquals(result.ok, false);
+      if (result.ok) return;
+      assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+      assertEquals("data" in result.result, false);
+      assertEquals(elapsed >= 4500 && elapsed < 8000, true, `elapsed=${elapsed}`);
+    } finally {
+      const pid = Number(read(helperPid).trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - a sleeping check is killed at the deadline", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const check = writeCheck(root, "sleep.sh", "/usr/bin/sleep 30");
+    const started = Date.now();
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+    const elapsed = Date.now() - started;
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+    assertEquals("data" in result.result, false);
+    assertEquals(elapsed >= 4500 && elapsed < 8000, true, `elapsed=${elapsed}`);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - an early spawn failure with a hanging peer settles on the deadline", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const started = Date.now();
+    const result = await createOutboundLint(
+      [join(root, "missing.sh"), writeCheck(root, "hanging.sh", "/usr/bin/sleep 30")],
+      root,
+    ).run({ raw: "x" });
+    const elapsed = Date.now() - started;
+
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+    assertEquals(elapsed >= 4500 && elapsed < 8000, true, `elapsed=${elapsed}`);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+// --- readSource path matrix ---
+
+function stagingWorkspace(): { root: string; tmpRoot: string; staging: string } {
+  const root = makeFixtureRoot();
+  const tmpRoot = join(root, "tmp");
+  const staging = join(tmpRoot, "sess_own");
+  fs.mkdirSync(staging, { recursive: true });
+  return { root, tmpRoot, staging };
+}
+
+async function expectPayloadFailure(
+  lint: ReturnType<typeof createOutboundLint>,
+  input: {
+    text: string;
+    payloadPath: unknown;
+    workspaceTmpRoot: string;
+    stagingRoot: string;
+  },
+): Promise<void> {
+  const source = await lint.readSource(input);
+  assertEquals("failure" in source, true);
+  if (!("failure" in source)) return;
+  assertEquals(source.failure.code, OUTBOUND_PAYLOAD_INVALID);
+  assertEquals("data" in source.failure, false);
+}
+
+test("outbound lint - readSource accepts a staged regular file", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const file = join(staging, "reply.md");
+    fs.writeFileSync(file, "hello");
+    const lint = createOutboundLint([join(root, "never.sh")], root);
+    const source = await lint.readSource({
+      text: "different",
+      payloadPath: file,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+    assertEquals("failure" in source, false);
+    if ("failure" in source) return;
+    assertEquals(source.raw, "hello");
+    assertEquals(source.path, fs.realpathSync(file));
+    assertFalse(exists(join(root, "sentinel")));
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource rejects a staging directory redirected outside tmp", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  const outside = makeFixtureRoot();
+  try {
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.writeFileSync(join(outside, "reply.md"), "outside");
+    fs.symlinkSync(outside, staging);
+    await expectPayloadFailure(createOutboundLint([], root), {
+      text: "",
+      payloadPath: join(staging, "reply.md"),
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+    removePathSync(outside);
+  }
+});
+
+test("outbound lint - readSource rejects a file symlink escaping staging", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  const outside = makeFixtureRoot();
+  try {
+    const target = join(outside, "secret.md");
+    fs.writeFileSync(target, "secret");
+    const link = join(staging, "reply.md");
+    fs.symlinkSync(target, link);
+    await expectPayloadFailure(createOutboundLint([], root), {
+      text: "",
+      payloadPath: link,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+    removePathSync(outside);
+  }
+});
+
+test("outbound lint - readSource rejects sibling and parent staging redirects", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const sibling = join(tmpRoot, "sess_sibling");
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(join(sibling, "reply.md"), "sibling draft");
+    const lint = createOutboundLint([], root);
+
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.symlinkSync(sibling, staging);
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: join(staging, "reply.md"),
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+
+    fs.rmSync(staging, { force: true });
+    fs.symlinkSync(tmpRoot, staging);
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: join(sibling, "reply.md"),
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource rejects a sibling-prefix path and a relative path", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const sibling = join(tmpRoot, "sess_own-2");
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(join(sibling, "reply.md"), "sibling");
+    const lint = createOutboundLint([], root);
+
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: join(sibling, "reply.md"),
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: "tmp/sess_own/reply.md",
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource rejects a directory and a FIFO", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const lint = createOutboundLint([], root);
+    const directory = join(staging, "dir.md");
+    fs.mkdirSync(directory);
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: directory,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+
+    const fifo = join(staging, "fifo.md");
+    execFileSync("/usr/bin/mkfifo", [fifo]);
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: fifo,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource rejects an unreadable file", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const file = join(staging, "unreadable.md");
+    fs.writeFileSync(file, "hidden");
+    fs.chmodSync(file, 0o000);
+    if (process.getuid?.() === 0) return; // root bypasses the permission bits
+    await expectPayloadFailure(createOutboundLint([], root), {
+      text: "",
+      payloadPath: file,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource enforces the payload size cap", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const lint = createOutboundLint([], root);
+    const exact = join(staging, "exact.md");
+    fs.writeFileSync(exact, Buffer.alloc(OUTBOUND_PAYLOAD_MAX_BYTES, 0x61));
+    const accepted = await lint.readSource({
+      text: "",
+      payloadPath: exact,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+    assertEquals("failure" in accepted, false);
+    if (!("failure" in accepted)) {
+      assertEquals(accepted.raw.length, OUTBOUND_PAYLOAD_MAX_BYTES);
+    }
+
+    const over = join(staging, "over.md");
+    fs.writeFileSync(over, Buffer.alloc(OUTBOUND_PAYLOAD_MAX_BYTES + 1, 0x61));
+    await expectPayloadFailure(lint, {
+      text: "",
+      payloadPath: over,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - readSource accepts an empty file", async () => {
+  const { root, tmpRoot, staging } = stagingWorkspace();
+  try {
+    const file = join(staging, "empty.md");
+    fs.writeFileSync(file, "");
+    const source = await createOutboundLint([], root).readSource({
+      text: "posted",
+      payloadPath: file,
+      workspaceTmpRoot: tmpRoot,
+      stagingRoot: staging,
+    });
+    assertEquals("failure" in source, false);
+    if (!("failure" in source)) assertEquals(source.raw, "");
+  } finally {
+    removePathSync(root);
+  }
+});
+
+// --- text-only fallback ---
+
+test("outbound lint - fallback writes a private 0600 .md file in a 0700 dir and removes it", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const copy = join(root, "copy.md");
+    const fileMode = join(root, "file-mode");
+    const dirMode = join(root, "dir-mode");
+    const dirPath = join(root, "dir-path");
+    const check = writeCheck(
+      root,
+      "capture.sh",
+      `/bin/cat "$1" > '${copy}'\n` +
+        `/usr/bin/stat -c '%a' "$1" > '${fileMode}'\n` +
+        `/usr/bin/stat -c '%a' "$(/usr/bin/dirname "$1")" > '${dirMode}'\n` +
+        `/usr/bin/dirname "$1" > '${dirPath}'`,
+    );
+
+    const result = await createOutboundLint([check], root).run({ raw: "fallback text" });
+
+    assertEquals(result.ok, true);
+    assertEquals(read(copy), "fallback text");
+    assertEquals(read(fileMode).trim(), "600");
+    assertEquals(read(dirMode).trim(), "700");
+    assertEquals(exists(read(dirPath).trim()), false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - fallback directory is removed after a rejection", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const dirPath = join(root, "dir-path");
+    const check = writeCheck(
+      root,
+      "reject.sh",
+      `/usr/bin/dirname "$1" > '${dirPath}'\nexit 1`,
+    );
+    const result = await createOutboundLint([check], root).run({ raw: "x" });
+    assertEquals(result.ok, false);
+    assertEquals(exists(read(dirPath).trim()), false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - fallback directory is removed after an unavailable check", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const dirPath = join(root, "dir-path");
+    const ok = writeCheck(root, "capture.sh", `/usr/bin/dirname "$1" > '${dirPath}'`);
+    const result = await createOutboundLint([ok, join(root, "missing.sh")], root).run({
+      raw: "x",
+    });
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+    assertEquals(exists(read(dirPath).trim()), false);
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - fallback setup failure is unavailable", async () => {
+  const root = makeFixtureRoot();
+  const previousTmp = process.env["TMPDIR"];
+  try {
+    const blocker = join(root, "not-a-directory");
+    fs.writeFileSync(blocker, "x");
+    process.env["TMPDIR"] = join(blocker, "nested");
+    const result = await createOutboundLint([writeCheck(root, "zero.sh", "exit 0")], root).run({
+      raw: "x",
+    });
+    assertEquals(result.ok, false);
+    if (result.ok) return;
+    assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
+  } finally {
+    if (previousTmp === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = previousTmp;
+    removePathSync(root);
+  }
+});

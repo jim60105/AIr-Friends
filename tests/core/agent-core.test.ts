@@ -419,3 +419,23 @@ test("AgentCore - identity groups reach the memory read paths", async () => {
     await fsp.rm(tempDir, { recursive: true });
   }
 });
+
+test("AgentCore - accepts an outbound lint check list without sorting it", async () => {
+  const tempDir = await makeTempDir();
+  try {
+    await fsp.mkdir(`${tempDir}/prompts`, { recursive: true });
+    await fsp.writeFile(`${tempDir}/prompts/system_reply.md`, "You are a helpful assistant.");
+
+    const config = createTestConfig(tempDir);
+    config.skills = {
+      outboundLint: {
+        checks: ["/nonexistent/z.sh", "/nonexistent/a.py"],
+      },
+    };
+    const agentCore = new AgentCore(config);
+    assertExists(agentCore);
+    await agentCore.shutdown();
+  } finally {
+    await fsp.rm(tempDir, { recursive: true });
+  }
+});
