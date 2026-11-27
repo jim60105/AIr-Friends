@@ -905,7 +905,7 @@ test("outbound lint - keeps distinct opaque fallback lines and marks any omitted
       "first.sh",
       `/usr/bin/printf 'first opaque\nfirst opaque second\n'\nexit 1`,
     );
-    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'second opaque\n'\nexit 1`);
+    const second = writeCheck(root, "second.sh", `/usr/bin/printf 'first opaque\n'\nexit 1`);
 
     const result = await createOutboundLint([first, second], root).run({ raw: "x" });
 
@@ -915,7 +915,7 @@ test("outbound lint - keeps distinct opaque fallback lines and marks any omitted
     assertEquals(data.truncated, false);
     assertEquals(
       data.diagnostic,
-      "[first.sh]\nfirst opaque\nfirst opaque second\n[second.sh]\nsecond opaque",
+      "[first.sh]\nfirst opaque\nfirst opaque second\n[second.sh]\nfirst opaque",
     );
   } finally {
     removePathSync(root);
@@ -959,12 +959,12 @@ test("outbound lint - reserves every primary header before detail", async () => 
   }
 });
 
-test("outbound lint - clips an escape-heavy fix without dropping a later header", async () => {
+test("outbound lint - clips a control-byte fix without dropping a later header", async () => {
   const root = makeFixtureRoot();
   try {
     const payload = join(root, "payload.md");
     fs.writeFileSync(payload, "draft");
-    const fix = `FIX${'"\\\\'.repeat(300)}`;
+    const fix = `FIX${'"\\\\'.repeat(80)}${"\x01".repeat(160)}`;
     const first = writeCheck(
       root,
       "first.sh",

@@ -402,7 +402,9 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
   const fits = (candidate: string | undefined): boolean =>
     rejectionSerializedBytes(candidate, exitCode) <= RESULT_MAX_BYTES;
 
-  const primaries: Array<RecognizedFinding & { readonly text: string }> = [];
+  const primaries: Array<
+    RecognizedFinding & { readonly text: string; readonly state: CheckState }
+  > = [];
   for (const state of rejecting) {
     const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS);
     if (label.clipped) lost = true;
@@ -411,7 +413,12 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     const parsed = parseFinding(text);
     if (parsed === undefined) continue;
     if (parsed.clipped) lost = true;
-    primaries.push({ label: label.text, text: stripAnsiSgr(text), ...parsed });
+    primaries.push({
+      label: label.text,
+      text: stripAnsiSgr(text),
+      state,
+      ...parsed,
+    });
   }
 
   if (primaries.length === 0) {
@@ -441,13 +448,14 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     return { diagnostic: lines.join("\n"), truncated: lost };
   }
 
-  const headerFor = (finding: RecognizedFinding, fix = finding.fix): string =>
+  const headerFor = (finding: RecognizedFinding, fix: string | undefined): string =>
     `[${finding.label}] ${finding.location} ${finding.rule}${
       fix === undefined ? "" : ` (fix: ${fix})`
     }`;
-  const selected: Array<
-    { finding: RecognizedFinding & { readonly text: string }; header: string }
-  > = [];
+  const selected: Array<{
+    finding: RecognizedFinding & { readonly text: string; readonly state: CheckState };
+    header: string;
+  }> = [];
   // Reserve every checker's location and rule before spending bytes on fix,
   // detail, or later output. A long escape-heavy fix is clipped against the
   // COMPLETE serialized result rather than the header line alone.
@@ -459,7 +467,7 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     }
     let header = base;
     if (finding.fix !== undefined) {
-      const complete = headerFor(finding);
+      const complete = headerFor(finding, finding.fix);
       if (fits([...selected.map((entry) => entry.header), complete].join("\n"))) {
         header = complete;
       } else {
@@ -496,9 +504,14 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     lost = true;
   }
 
-  const rendered = new Set(selected.map((entry) => entry.finding.text));
+  const renderedByState = new Map<CheckState, Set<string>>();
+  for (const entry of selected) {
+    const rendered = renderedByState.get(entry.finding.state) ?? new Set<string>();
+    rendered.add(entry.finding.text);
+    renderedByState.set(entry.finding.state, rendered);
+  }
   for (const state of rejecting) {
-    const rawLines = remainingRawLines(state, rendered);
+    const rawLines = remainingRawLines(state, renderedByState.get(state) ?? new Set());
     if (rawLines.length === 0) continue;
     const label = `[${clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text}]`;
     if (fits([...lines, label].join("\n"))) lines.push(label);

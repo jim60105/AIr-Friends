@@ -1633,18 +1633,17 @@ export class SessionOrchestrator {
           return result;
         }
 
-        // Post-lease: final response state (the runner already cleared state before
-        // prompting, so these reflect only what the agent sent this turn). The
+        // Row 22: the terminal classification reads the email verdict once more
+        // (durable evidence included), because the summary turn that follows a
+        // reply is itself effectful.
+        const emailAccounting = await this.emailResponseFor(emailSession);
+        // Post-lease: final response state, snapshotted AFTER the accounting
+        // await so the audit record and verdict below cannot disagree. The
         // receipts come from the captured session object, not a channel ledger.
         const receipts = this.chatReceipts(emailSession);
         const replySent = receipts.replySent;
         const reactionSent = receipts.reactionSent;
         const fileSent = receipts.fileSent;
-
-        // Row 22: the terminal classification reads the email verdict once more
-        // (durable evidence included), because the summary turn that follows a
-        // reply is itself effectful.
-        const emailAccounting = await this.emailResponseFor(emailSession);
         if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
         if (emailAccounting.unknown) {
           // An unresolved email outcome is never a success: the durable receipt
@@ -2116,6 +2115,12 @@ export class SessionOrchestrator {
             reactionSent = receipts.reactionSent;
             fileSent = receipts.fileSent;
             const finalEmail = await this.emailResponseFor(emailSession);
+            // Snapshot again after the await so the audit record and verdict
+            // below use the same receipt state.
+            receipts = this.chatReceipts(emailSession);
+            replySent = receipts.replySent;
+            reactionSent = receipts.reactionSent;
+            fileSent = receipts.fileSent;
             if (emailSession?.platform === "email") emailSession.recoveryFenced = false;
             hasResponded = this.hasChatResponded(emailSession, hasEmailSubmitted(finalEmail));
           }
