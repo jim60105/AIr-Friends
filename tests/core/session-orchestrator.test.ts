@@ -27,7 +27,7 @@ import { createEmailAttachmentPreparation } from "../../src/platforms/email/atta
 import { Logger, LogLevel } from "@utils/logger.ts";
 import type { LogEntry } from "../../src/types/logger.ts";
 import type { PlatformAdapter } from "@platforms/platform-adapter.ts";
-import type { PlatformCapabilities, ReplyResult } from "../../src/types/platform.ts";
+import type { PlatformCapabilities, PlatformEmoji, ReplyResult } from "../../src/types/platform.ts";
 import type { AgentConnectorOptions } from "../../src/acp/types.ts";
 import type { ClientConfig } from "../../src/acp/types.ts";
 import type { PermissionRejection } from "../../src/acp/types.ts";
@@ -1239,11 +1239,14 @@ async function createTestableOrchestrator(
     agentType?: AgentType;
     /** Effective session mode; defaults to the fixture's restricted (`false`) mode. */
     yolo?: boolean;
+    /** Reply-token limit; defaults to the fixture's 20,000. */
+    tokenLimit?: number;
     /** Override the workspace manager (barriers around workspace creation). */
     workspaceManager?: WorkspaceManager;
   },
 ) {
   const config = createTestConfig(tempDir);
+  config.agent.tokenLimit = options?.tokenLimit ?? config.agent.tokenLimit;
   config.agent.defaultAgentType = options?.agentType ?? "opencode";
   if (options?.skillApi !== false) {
     config.skillApi = {
@@ -4217,6 +4220,118 @@ test("SessionOrchestrator - processMessage dry run cleans tmp without creating c
 
     sessionRegistry.stop();
   } finally {
+    await fsp.rm(tempDir, { recursive: true });
+  }
+});
+
+test("SessionOrchestrator - spontaneous custom emoji catalog renders in the bundled prompt", async () => {
+  const tempDir = await makeTempDir();
+  let sessionRegistry: SessionRegistry | undefined;
+  try {
+    // A reply budget far below the catalog charge proves the spontaneous path
+    // never applies the reply cutoff.
+    const created = await createTestableOrchestrator(tempDir, { tokenLimit: 10 });
+    const { orchestrator, config } = created;
+    sessionRegistry = created.sessionRegistry;
+    config.agent.systemPromptPath = resolve(
+      import.meta.dirname ?? ".",
+      "../../prompts/system_reply.md",
+    );
+    config.agent.dryRun = {
+      enabled: true,
+      outputPath: `${tempDir}/dry-run`,
+      mockReply: "",
+    };
+
+    const fixtures: PlatformEmoji[] = [
+      {
+        name: "wave",
+        animated: false,
+        useInText: "<:wave:876320271831793744>",
+        useAsReaction: "wave:876320271831793744",
+        category: "Reactions",
+      },
+      {
+        name: "wave_anim",
+        animated: false,
+        useInText: "<a:wave_anim:223456789012345678>",
+        useAsReaction: "wave_anim:223456789012345678",
+        category: "Reactions",
+      },
+      {
+        name: "custom",
+        animated: false,
+        useInText: "hello (reaction restricted: sensitive)",
+        useAsReaction: "custom_reaction",
+        category: "Reactions",
+      },
+      ...Array.from({ length: 52 }, (_, index) => ({
+        name: `filler_${index}`,
+        animated: false,
+        useInText: `:filler_${index}:`,
+        useAsReaction: `:filler_${index}:`,
+        category: "Reactions",
+      })),
+    ];
+
+    class EmojiMockPlatformAdapter extends MockPlatformAdapter {
+      constructor(private readonly emojis: PlatformEmoji[]) {
+        super();
+      }
+
+      fetchEmojis(): Promise<PlatformEmoji[]> {
+        return Promise.resolve(this.emojis);
+      }
+    }
+
+    const response = await orchestrator.processSpontaneousPost(
+      "discord",
+      "88877766655544433",
+      new EmojiMockPlatformAdapter(fixtures) as unknown as PlatformAdapter,
+      { botId: "bot_id", fetchRecentMessages: false },
+    );
+    assertEquals(response.success, true);
+
+    const files = await fsp.readdir(config.agent.dryRun.outputPath);
+    assertEquals(files.length, 1);
+    assert(files[0]!.startsWith("spontaneous_"));
+    assert(files[0]!.endsWith(".md"));
+    const prompt = await fsp.readFile(
+      join(config.agent.dryRun.outputPath, files[0]!),
+      "utf8",
+    );
+    assertStringIncludes(prompt, "## Spontaneous Post Workflow");
+    assertStringIncludes(prompt, "## Available Custom Emojis");
+    assertStringIncludes(prompt, "wave:876320271831793744");
+    assertStringIncludes(prompt, "wave_anim:223456789012345678 (animated)");
+    assertStringIncludes(
+      prompt,
+      "custom_reaction | text: hello (reaction restricted: sensitive)",
+    );
+    assertStringIncludes(prompt, "Pick only listed custom emoji");
+    assertStringIncludes(prompt, ":filler_46:");
+    assertEquals(prompt.includes(":filler_47:"), false);
+
+    // An empty catalog renders neither the heading nor the legend.
+    config.agent.dryRun.outputPath = `${tempDir}/dry-run-empty`;
+    const emptyResponse = await orchestrator.processSpontaneousPost(
+      "discord",
+      "88877766655544433",
+      new EmojiMockPlatformAdapter([]) as unknown as PlatformAdapter,
+      { botId: "bot_id", fetchRecentMessages: false },
+    );
+    assertEquals(emptyResponse.success, true);
+    const emptyFiles = await fsp.readdir(config.agent.dryRun.outputPath);
+    assertEquals(emptyFiles.length, 1);
+    const emptyPrompt = await fsp.readFile(
+      join(config.agent.dryRun.outputPath, emptyFiles[0]!),
+      "utf8",
+    );
+    assertStringIncludes(emptyPrompt, "## Spontaneous Post Workflow");
+    assertEquals(emptyPrompt.includes("## Available Custom Emojis"), false);
+    assertEquals(emptyPrompt.includes("Pick only listed custom emoji"), false);
+  } finally {
+    sessionRegistry?.stop();
     await fsp.rm(tempDir, { recursive: true });
   }
 });

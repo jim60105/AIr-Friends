@@ -1,6 +1,6 @@
 // tests/core/context-assembler.test.ts
 
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { FakeTime } from "@std/testing/time";
 import { resolve } from "node:path";
 import { ContextAssembler } from "../../src/core/context-assembler.ts";
@@ -10,7 +10,7 @@ import { WorkspaceManager } from "../../src/core/workspace-manager.ts";
 import { DEFAULT_RECALL_CONFIG } from "../../src/core/memory-recall/recall-config.ts";
 import { RELEVANT_NOTE_HEADING } from "../../src/core/memory-recall/fast-recall.ts";
 import { combinedTokenCount, estimateTokens } from "../../src/utils/token-counter.ts";
-import type { MessageFetcher } from "../../src/types/context.ts";
+import type { FormattedContext, MessageFetcher } from "../../src/types/context.ts";
 import type { IdentityGroupConfig, MemoryRecallConfig } from "../../src/types/config.ts";
 import type {
   MemoryRecallRequest,
@@ -89,6 +89,8 @@ async function withTestContextAssembler(
   overrides: {
     workingTierLimit?: number;
     recall?: MemoryRecallConfig;
+    /** Replaces the assembler's default token limit. */
+    tokenLimit?: number;
     /** Replaces the assembler's default retriever, so a test can spy on it. */
     retriever?: MemoryRetriever;
     /** Identity groups; omitted leaves the assembler unlinked. */
@@ -115,7 +117,7 @@ async function withTestContextAssembler(
       store,
       {
         recentMessageLimit: 20,
-        tokenLimit: 20000,
+        tokenLimit: overrides.tokenLimit ?? 20000,
         systemPromptPath: `${tempDir}/prompts/system_reply.md`,
         skillsDir: RESOLVED_SKILLS_ROOT, // trusted skill-script root (required render input)
         ...(overrides.recall !== undefined ? { recall: overrides.recall } : {}),
@@ -143,6 +145,46 @@ function sectionBodyTokens(userMessage: string, heading: string): number {
   const rest = userMessage.slice(start + heading.length);
   const end = rest.indexOf("\n## ");
   return estimateTokens((end < 0 ? rest : rest.slice(0, end)).trim());
+}
+
+/** The rendered compact row for an exact reaction value. */
+function renderedEmojiRow(section: string, reaction: string): string {
+  const row = section.split("\n").find((line) =>
+    line === reaction || line.startsWith(`${reaction} `) || line.startsWith(`${reaction} |`)
+  );
+  if (!row) throw new Error(`No rendered row for reaction ${reaction}`);
+  return row;
+}
+
+/** Format a trigger-only context at a token limit and return the public result. */
+async function formatTriggerOnly(
+  tokenLimit: number,
+  emojis?: PlatformEmoji[],
+): Promise<FormattedContext> {
+  let result: FormattedContext | undefined;
+  await withTestContextAssembler(
+    async (assembler, _store, manager) => {
+      const event = createTestEvent();
+      const workspace = await manager.getOrCreateWorkspace(event);
+      const context = await assembler.assembleContext(
+        event,
+        workspace,
+        createMockMessageFetcher([], emojis),
+      );
+      result = assembler.formatContext(context);
+    },
+    { tokenLimit },
+  );
+  if (!result) throw new Error("formatContext produced no result");
+  return result;
+}
+
+/** The rendered emoji section, excluding the join separator before the trigger. */
+function emojiSectionFrom(userMessage: string): string {
+  const start = userMessage.indexOf("## Available Custom Emojis");
+  if (start < 0) return "";
+  const end = userMessage.indexOf("## Current Message");
+  return end < 0 ? userMessage.slice(start) : userMessage.slice(start, end - 1);
 }
 
 test("ContextAssembler - should assemble basic context", async () => {
@@ -632,54 +674,152 @@ test("ContextAssembler - assembleContext works without emojis", async () => {
   });
 });
 
-test("ContextAssembler - formatEmojiSection groups by category", async () => {
-  await withTestContextAssembler(async (assembler, _store, manager) => {
-    const event = createTestEvent();
-    const workspace = await manager.getOrCreateWorkspace(event);
-
+test("ContextAssembler - formatEmojiSection renders one compact row per emoji", async () => {
+  await withTestContextAssembler((assembler) => {
     const testEmojis: PlatformEmoji[] = [
       {
-        name: "happy",
+        // The name and animation flag deliberately disagree with the wrappers.
+        name: "ignored_static_name",
         animated: false,
-        useInText: ":happy:",
-        useAsReaction: ":happy:",
-        category: "Emotions",
+        useInText: "<:static_fixture:876320271831793744>",
+        useAsReaction: "static_fixture:876320271831793744",
+        category: "Rows",
       },
       {
-        name: "sad",
+        name: "ignored_animated_name",
         animated: false,
-        useInText: ":sad:",
-        useAsReaction: ":sad:",
-        category: "Emotions",
+        useInText: "<a:anim_fixture:876320271831793745>",
+        useAsReaction: "anim_fixture:876320271831793745",
+        category: "Rows",
       },
       {
-        name: "cat",
+        name: "wave",
         animated: false,
-        useInText: ":cat:",
-        useAsReaction: ":cat:",
-        category: "Animals",
+        useInText: ":wave:",
+        useAsReaction: ":wave:",
+        category: "Rows",
+      },
+      {
+        name: "custom",
+        animated: false,
+        useInText: "custom text",
+        useAsReaction: "custom_reaction",
+        category: "Rows",
+      },
+      {
+        // Equal values on a Discord-shaped key keep an explicit text override.
+        name: "equal_key_name",
+        animated: false,
+        useInText: "eq_key:123456789012345678",
+        useAsReaction: "eq_key:123456789012345678",
+        category: "Rows",
+      },
+      {
+        // A wrapper that does not match the reaction stays literal text.
+        name: "mismatch_name",
+        animated: false,
+        useInText: "<:other_wave:223456789012345678>",
+        useAsReaction: "mismatch:323456789012345678",
+        category: "Rows",
+      },
+      {
+        // An exact-looking wrapper around a non-Discord key is not shortened.
+        name: "invalid_key_name",
+        animated: false,
+        useInText: "<:bad-key:12a>",
+        useAsReaction: "bad-key:12a",
+        category: "Rows",
       },
     ];
 
-    const fetcher = createMockMessageFetcher([], testEmojis);
-    const context = await assembler.assembleContext(event, workspace, fetcher);
-    const formatted = assembler.formatContext(context);
+    const section = assembler.formatEmojiSection(testEmojis);
+    const expectedRows = [
+      "static_fixture:876320271831793744",
+      "anim_fixture:876320271831793745 (animated)",
+      ":wave:",
+      "custom_reaction | text: custom text",
+      "eq_key:123456789012345678 | text: eq_key:123456789012345678",
+      "mismatch:323456789012345678 | text: <:other_wave:223456789012345678>",
+      "bad-key:12a | text: <:bad-key:12a>",
+    ];
 
-    assertStringIncludes(formatted.userMessage, "Available Custom Emojis");
-    assertStringIncludes(formatted.userMessage, "Emotions");
-    assertStringIncludes(formatted.userMessage, "Animals");
-    assertStringIncludes(formatted.userMessage, "happy");
-    assertStringIncludes(formatted.userMessage, "cat");
+    assertEquals(section.startsWith("## Available Custom Emojis\n\n"), true);
+    assertEquals(
+      section.slice(section.indexOf("### Rows")),
+      ["### Rows", ...expectedRows, ""].join("\n"),
+    );
   });
 });
 
-test("ContextAssembler - formatEmojiSection marks reaction-restricted emojis", async () => {
-  await withTestContextAssembler(async (assembler, _store, manager) => {
-    const event = createTestEvent();
-    const workspace = await manager.getOrCreateWorkspace(event);
+test("ContextAssembler - formatEmojiSection preserves groups, duplicates and sole uncategorized", async () => {
+  await withTestContextAssembler((assembler) => {
+    const groupedEmojis: PlatformEmoji[] = [
+      {
+        name: "duplicate",
+        animated: false,
+        useInText: "<:duplicate:111111111111111111>",
+        useAsReaction: "duplicate:111111111111111111",
+        category: "First",
+      },
+      {
+        name: "duplicate",
+        animated: false,
+        useInText: "<:duplicate:222222222222222222>",
+        useAsReaction: "duplicate:222222222222222222",
+        category: "Second",
+      },
+      {
+        name: "duplicate",
+        animated: false,
+        useInText: "<:duplicate:333333333333333333>",
+        useAsReaction: "duplicate:333333333333333333",
+        category: "First",
+      },
+    ];
 
-    // Instance fixture: unrestricted, sensitive, role-restricted, and an emoji
-    // whose role list is present but empty (unrestricted).
+    const section = assembler.formatEmojiSection(groupedEmojis);
+    assert(section.indexOf("### First") < section.indexOf("### Second"));
+    assertEquals(
+      section.slice(section.indexOf("### First"), section.indexOf("### Second")).trimEnd(),
+      [
+        "### First",
+        "duplicate:111111111111111111",
+        "duplicate:333333333333333333",
+      ].join("\n"),
+    );
+    assertStringIncludes(section, "duplicate:222222222222222222");
+
+    const uncategorized = assembler.formatEmojiSection([{
+      name: "cat",
+      animated: false,
+      useInText: ":cat:",
+      useAsReaction: ":cat:",
+    }]);
+    assertEquals(uncategorized.includes("### Uncategorized"), false);
+    assertStringIncludes(uncategorized, "\n\n:cat:\n");
+
+    const mixed = assembler.formatEmojiSection([
+      {
+        name: "implicit",
+        animated: false,
+        useInText: ":implicit:",
+        useAsReaction: ":implicit:",
+      },
+      {
+        name: "named",
+        animated: false,
+        useInText: ":named:",
+        useAsReaction: ":named:",
+        category: "Named",
+      },
+    ]);
+    assertStringIncludes(mixed, "### Uncategorized");
+    assertStringIncludes(mixed, "### Named");
+  });
+});
+
+test("ContextAssembler - formatEmojiSection marks reaction restrictions", async () => {
+  await withTestContextAssembler((assembler) => {
     const testEmojis: PlatformEmoji[] = [
       {
         name: "free",
@@ -706,6 +846,15 @@ test("ContextAssembler - formatEmojiSection marks reaction-restricted emojis", a
         roleIdsThatCanBeUsedThisEmojiAsReaction: ["role1"],
       },
       {
+        name: "both",
+        animated: false,
+        useInText: ":both:",
+        useAsReaction: ":both:",
+        category: "Reactions",
+        isSensitive: true,
+        roleIdsThatCanBeUsedThisEmojiAsReaction: ["role1"],
+      },
+      {
         name: "open_roles",
         animated: false,
         useInText: ":open_roles:",
@@ -713,24 +862,58 @@ test("ContextAssembler - formatEmojiSection marks reaction-restricted emojis", a
         category: "Reactions",
         roleIdsThatCanBeUsedThisEmojiAsReaction: [],
       },
+      {
+        name: "local_only",
+        animated: false,
+        useInText: ":local_only:",
+        useAsReaction: ":local_only:",
+        category: "Reactions",
+        localOnly: true,
+      },
+      {
+        // Restriction-looking text is literal, not an annotation.
+        name: "pair_unrestricted",
+        animated: false,
+        useInText: "hello (reaction restricted: sensitive)",
+        useAsReaction: ":pair:",
+        category: "Reactions",
+      },
+      {
+        // The reaction annotation stays before the literal override.
+        name: "pair_sensitive",
+        animated: false,
+        useInText: "hello",
+        useAsReaction: ":pair:",
+        category: "Reactions",
+        isSensitive: true,
+      },
+      {
+        name: "anim_restricted",
+        animated: false,
+        useInText: "<a:anim_restricted:876320271831793746>",
+        useAsReaction: "anim_restricted:876320271831793746",
+        category: "Reactions",
+        isSensitive: true,
+        roleIdsThatCanBeUsedThisEmojiAsReaction: ["role1"],
+      },
     ];
 
-    const fetcher = createMockMessageFetcher([], testEmojis);
-    const context = await assembler.assembleContext(event, workspace, fetcher);
-    const formatted = assembler.formatContext(context);
-
-    assertStringIncludes(
-      formatted.userMessage,
-      "<e><t>:sensitive_one:</t><r>:sensitive_one:</r></e> (reaction restricted: sensitive)",
+    const section = assembler.formatEmojiSection(testEmojis);
+    const expectedRows = [
+      ":free:",
+      ":sensitive_one: (reaction restricted: sensitive)",
+      ":role_only: (reaction restricted: role-restricted)",
+      ":both: (reaction restricted: sensitive, role-restricted)",
+      ":open_roles:",
+      ":local_only:",
+      ":pair: | text: hello (reaction restricted: sensitive)",
+      ":pair: (reaction restricted: sensitive) | text: hello",
+      "anim_restricted:876320271831793746 (animated) (reaction restricted: sensitive, role-restricted)",
+    ];
+    assertEquals(
+      section.slice(section.indexOf("### Reactions")),
+      ["### Reactions", ...expectedRows, ""].join("\n"),
     );
-    assertStringIncludes(
-      formatted.userMessage,
-      "<e><t>:role_only:</t><r>:role_only:</r></e> (reaction restricted: role-restricted)",
-    );
-    assertStringIncludes(formatted.userMessage, "<e><t>:free:</t><r>:free:</r></e>");
-    assertStringIncludes(formatted.userMessage, "<e><t>:open_roles:</t><r>:open_roles:</r></e>");
-    // Only the two restricted entries are annotated
-    assertEquals(formatted.userMessage.split("(reaction restricted:").length - 1, 2);
   });
 });
 
@@ -881,28 +1064,228 @@ test("ContextAssembler - assembleSpontaneousContext with empty emojis", async ()
   });
 });
 
-test("ContextAssembler - formatContext includes emoji section in token budget", async () => {
+test("ContextAssembler - formatContext admits whole compact emoji rows at the exact budget", async () => {
+  const boundaryEmoji: PlatformEmoji = {
+    name: "boundary",
+    animated: false,
+    useInText: "<:boundary_row:876320271831793744>",
+    useAsReaction: "boundary_row:876320271831793744",
+    category: "Boundary",
+  };
+  const overrideEmoji: PlatformEmoji = {
+    name: "override",
+    animated: false,
+    useInText: "literal text",
+    useAsReaction: "override_row",
+    category: "Boundary",
+    isSensitive: true,
+    roleIdsThatCanBeUsedThisEmojiAsReaction: ["role1"],
+  };
+  const otherEmoji: PlatformEmoji = {
+    name: "other",
+    animated: false,
+    useInText: ":other:",
+    useAsReaction: ":other:",
+    category: "Other",
+  };
+  const hugeEmoji: PlatformEmoji = {
+    name: "huge",
+    animated: false,
+    useInText: `<:huge:${"9".repeat(200)}>`,
+    useAsReaction: `huge:${"9".repeat(200)}`,
+    category: "Huge",
+  };
+  const smallEmoji: PlatformEmoji = {
+    name: "small",
+    animated: false,
+    useInText: ":small:",
+    useAsReaction: ":small:",
+    category: "Small",
+  };
+
+  let fullSingle = "";
+  let fullSecond = "";
+  let fullOther = "";
+  let fullMixed = "";
+  let baseTokens = 0;
   await withTestContextAssembler(async (assembler, _store, manager) => {
+    fullSingle = assembler.formatEmojiSection([boundaryEmoji]);
+    fullSecond = assembler.formatEmojiSection([boundaryEmoji, overrideEmoji]);
+    fullOther = assembler.formatEmojiSection([boundaryEmoji, otherEmoji]);
+    fullMixed = assembler.formatEmojiSection([hugeEmoji, smallEmoji]);
+
     const event = createTestEvent();
     const workspace = await manager.getOrCreateWorkspace(event);
+    const context = await assembler.assembleContext(
+      event,
+      workspace,
+      createMockMessageFetcher([]),
+    );
+    baseTokens = assembler.formatContext(context).estimatedTokens;
+  });
 
-    const testEmojis: PlatformEmoji[] = [
-      {
-        name: "test_emoji",
-        animated: false,
-        useInText: ":test_emoji:",
-        useAsReaction: ":test_emoji:",
-        category: "Test",
-      },
+  const firstRow = renderedEmojiRow(fullSingle, boundaryEmoji.useAsReaction);
+  const firstFragment = `\n\n### Boundary\n${firstRow}`;
+  const prefix = fullSingle.slice(0, fullSingle.indexOf(firstFragment));
+  assert(prefix.startsWith("## Available Custom Emojis\n\n"));
+  const firstCharge = estimateTokens(prefix) + estimateTokens(firstFragment) +
+    estimateTokens("\n");
+
+  const admitted = await formatTriggerOnly(baseTokens + firstCharge, [boundaryEmoji]);
+  assertStringIncludes(admitted.userMessage, firstRow);
+  const firstOnlySection = prefix + firstFragment + "\n";
+  assertEquals(emojiSectionFrom(admitted.userMessage), firstOnlySection);
+  assert(estimateTokens(firstOnlySection) <= firstCharge);
+
+  const omitted = await formatTriggerOnly(baseTokens + firstCharge - 1, [boundaryEmoji]);
+  assertEquals(omitted.userMessage.includes("## Available Custom Emojis"), false);
+
+  // The next row in the same group needs one more complete fragment.
+  const secondRow = renderedEmojiRow(fullSecond, overrideEmoji.useAsReaction);
+  const secondCharge = firstCharge + estimateTokens(`\n${secondRow}`);
+  const both = await formatTriggerOnly(baseTokens + secondCharge, [
+    boundaryEmoji,
+    overrideEmoji,
+  ]);
+  assertStringIncludes(both.userMessage, firstRow);
+  assertStringIncludes(both.userMessage, secondRow);
+
+  const onlyFirst = await formatTriggerOnly(baseTokens + secondCharge - 1, [
+    boundaryEmoji,
+    overrideEmoji,
+  ]);
+  assertStringIncludes(onlyFirst.userMessage, firstRow);
+  assertEquals(onlyFirst.userMessage.includes(secondRow), false);
+  assertEquals(emojiSectionFrom(onlyFirst.userMessage), firstOnlySection);
+  assert(estimateTokens(emojiSectionFrom(both.userMessage)) <= secondCharge);
+
+  // A row starting another group carries the blank line and heading.
+  const otherRow = renderedEmojiRow(fullOther, otherEmoji.useAsReaction);
+  const otherCharge = firstCharge + estimateTokens(`\n\n### Other\n${otherRow}`);
+  const bothGroups = await formatTriggerOnly(baseTokens + otherCharge, [
+    boundaryEmoji,
+    otherEmoji,
+  ]);
+  assertStringIncludes(bothGroups.userMessage, firstRow);
+  assertStringIncludes(bothGroups.userMessage, otherRow);
+
+  const onlyFirstGroup = await formatTriggerOnly(baseTokens + otherCharge - 1, [
+    boundaryEmoji,
+    otherEmoji,
+  ]);
+  assertStringIncludes(onlyFirstGroup.userMessage, firstRow);
+  assertEquals(onlyFirstGroup.userMessage.includes(otherRow), false);
+  assertEquals(onlyFirstGroup.userMessage.includes("### Other"), false);
+  assertEquals(emojiSectionFrom(onlyFirstGroup.userMessage), firstOnlySection);
+  assert(estimateTokens(emojiSectionFrom(bothGroups.userMessage)) <= otherCharge);
+
+  // A group whose first row does not fit is skipped without an orphan heading;
+  // a later, smaller group still fits the unchanged remaining budget.
+  const smallRow = renderedEmojiRow(fullMixed, smallEmoji.useAsReaction);
+  const mixedPrefix = fullMixed.slice(0, fullMixed.indexOf("\n\n### Huge\n"));
+  const smallCharge = estimateTokens(mixedPrefix) +
+    estimateTokens(`\n\n### Small\n${smallRow}`) + estimateTokens("\n");
+  const smallOnly = await formatTriggerOnly(baseTokens + smallCharge, [hugeEmoji, smallEmoji]);
+  assertStringIncludes(smallOnly.userMessage, smallRow);
+  assertEquals(smallOnly.userMessage.includes("### Huge"), false);
+  assertEquals(smallOnly.userMessage.includes(`huge:${"9".repeat(10)}`), false);
+
+  const empty = await formatTriggerOnly(baseTokens, []);
+  assertEquals(emojiSectionFrom(empty.userMessage), "");
+});
+
+test("ContextAssembler - large compact catalog does not starve conversation", async () => {
+  await withTestContextAssembler(async (assembler, _store, manager) => {
+    const emojis: PlatformEmoji[] = Array.from({ length: 60 }, (_, index) => ({
+      name: `bulk_${index}`,
+      animated: false,
+      useInText: `:bulk_${index}:`,
+      useAsReaction: `:bulk_${index}:`,
+      category: "Bulk",
+    }));
+    const messages = [
+      createTestMessage({ content: "KEEP_ME_VISIBLE", username: "Alice" }),
     ];
-
-    const fetcher = createMockMessageFetcher([], testEmojis);
-    const context = await assembler.assembleContext(event, workspace, fetcher);
+    const event = createTestEvent();
+    const workspace = await manager.getOrCreateWorkspace(event);
+    const context = await assembler.assembleContext(
+      event,
+      workspace,
+      createMockMessageFetcher(messages, emojis),
+    );
     const formatted = assembler.formatContext(context);
 
-    // Token count should include emoji section
-    assertEquals(formatted.estimatedTokens > 0, true);
-    assertStringIncludes(formatted.userMessage, "test_emoji");
+    assertStringIncludes(formatted.userMessage, "## Recent Conversation");
+    assertStringIncludes(formatted.userMessage, "KEEP_ME_VISIBLE");
+    assertStringIncludes(formatted.userMessage, "## Available Custom Emojis");
+    assertStringIncludes(formatted.userMessage, ":bulk_0:");
+    assertStringIncludes(formatted.userMessage, ":bulk_49:");
+    assertEquals(formatted.userMessage.includes(":bulk_50:"), false);
+  });
+});
+
+test("ContextAssembler - compact catalogs keep the 50-row cap", async () => {
+  await withTestContextAssembler((assembler) => {
+    const emojis: PlatformEmoji[] = Array.from({ length: 55 }, (_, index) => ({
+      name: `cap_${index}`,
+      animated: false,
+      useInText: `:cap_${index}:`,
+      useAsReaction: `:cap_${index}:`,
+    }));
+    const section = assembler.formatEmojiSection(emojis);
+    assertStringIncludes(section, ":cap_49:");
+    assertEquals(section.includes(":cap_50:"), false);
+    assertEquals(section.split(":cap_").length - 1, 50);
+  });
+});
+
+test("ContextAssembler - compact rows estimate smaller than legacy markup", async () => {
+  await withTestContextAssembler((assembler) => {
+    const legacyRows = (emojis: PlatformEmoji[]): string => {
+      const grouped = new Map<string, PlatformEmoji[]>();
+      for (const emoji of emojis) {
+        const category = emoji.category ?? "Uncategorized";
+        if (!grouped.has(category)) grouped.set(category, []);
+        grouped.get(category)!.push(emoji);
+      }
+      const lines: string[] = [];
+      for (const [category, entries] of grouped) {
+        lines.push(`### ${category}`);
+        for (const emoji of entries) {
+          lines.push(
+            `<e><t>${emoji.useInText}</t><r>${emoji.useAsReaction}</r></e>`,
+          );
+        }
+        lines.push("");
+      }
+      return lines.join("\n");
+    };
+
+    const discordEmojis: PlatformEmoji[] = Array.from({ length: 20 }, (_, index) => {
+      const id = `87632027183179${1000 + index}`;
+      const animated = index % 2 === 1;
+      return {
+        name: `discord_${index}`,
+        animated,
+        useInText: animated ? `<a:discord_${index}:${id}>` : `<:discord_${index}:${id}>`,
+        useAsReaction: `discord_${index}:${id}`,
+        category: "Bulk",
+      };
+    });
+    const misskeyEmojis: PlatformEmoji[] = Array.from({ length: 20 }, (_, index) => ({
+      name: `misskey_${index}`,
+      animated: false,
+      useInText: `:misskey_${index}:`,
+      useAsReaction: `:misskey_${index}:`,
+      category: "Bulk",
+    }));
+
+    for (const emojis of [discordEmojis, misskeyEmojis]) {
+      assert(
+        estimateTokens(assembler.formatEmojiSection(emojis)) <
+          estimateTokens(legacyRows(emojis)),
+      );
+    }
   });
 });
 test("ContextAssembler - formatContext includes attachment descriptions", async () => {

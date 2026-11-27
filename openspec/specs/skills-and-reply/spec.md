@@ -1282,23 +1282,24 @@ Skill-handoff acceptance SHALL assert consumer-visible authorization, side effec
 
 ### Requirement: Reaction Recipes Use the Platform Reaction Value
 
-The react-message skill instructions SHALL direct agents to pass the exact platform-provided `useAsReaction` value, represented by `<r>` in rendered emoji context, to `--emoji`. They SHALL distinguish Discord and Misskey custom examples and preserve Unicode usage, without re-encoding a reaction value as text markup.
+The `react-message` skill instructions SHALL use the first value in the selected custom emoji row as the exact platform-provided `--emoji` argument. Recipes SHALL exclude row annotations and any separate text value and SHALL preserve direct Unicode-character usage.
 
 #### Scenario: Discord custom reaction
-- **GIVEN** a Discord emoji with text value `<:wave:123456789012345678>` and reaction value `wave:123456789012345678`
-- **WHEN** the agent follows the documented Discord recipe
-- **THEN** the recipe SHALL pass `--emoji "wave:123456789012345678"`
-- **AND** it SHALL direct substitution of the actual supplied reaction value, including for animated custom emojis
+- **GIVEN** compact Discord rows for a static and an animated emoji
+- **WHEN** the documented recipes are followed
+- **THEN** `--emoji` SHALL receive the actual `name:id` from each selected row verbatim
+- **AND** the argument SHALL exclude `(animated)`, any explicit text override and restriction annotations
 
 #### Scenario: Misskey custom reaction
-- **GIVEN** a Misskey emoji with reaction value `:wave:`
-- **WHEN** the agent follows the documented Misskey recipe
-- **THEN** the recipe SHALL pass `--emoji ":wave:"` without claiming that syntax applies to Discord
+- **GIVEN** a Misskey `:name:` in the custom emoji catalog
+- **WHEN** the documented Misskey recipe is followed
+- **THEN** `--emoji` SHALL receive the actual `:name:` verbatim without converting it to Discord syntax
 
 #### Scenario: Unicode and restrictions remain intact
-- **WHEN** reaction instructions describe standard Unicode emojis and restricted custom emojis
-- **THEN** they SHALL retain direct Unicode-character usage and the existing optional once-per-session guidance
-- **AND** using an exact supplied value SHALL NOT imply that platform reaction restrictions are bypassed
+- **WHEN** the recipe describes Unicode reactions and restricted custom reactions
+- **THEN** a Unicode reaction SHALL use the character itself without a corresponding custom emoji row
+- **AND** the instructions SHALL retain optional use at most once and say to skip discovery rather than delay a planned text reply
+- **AND** copying the supplied reaction value SHALL leave platform restrictions in force
 
 ### Requirement: File Recipes Address Existing Nested Workspace Files
 
