@@ -1,7 +1,8 @@
 // tests/utils/env.test.ts
 
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertThrows } from "@std/assert";
 import { applyEnvOverrides, setNestedProperty } from "@utils/env.ts";
+import { ConfigError, ErrorCode } from "../../src/types/errors.ts";
 import { test } from "bun:test";
 
 test("setNestedProperty - sets deeply nested value", () => {
@@ -585,4 +586,132 @@ test("applyEnvOverrides - unset AGENT_SANDBOX_EGRESS_ALLOW_HOSTS leaves the defa
   applyEnvOverrides(config);
   const agent = config.agent as { sandbox: { egressAllowHosts: string[] } };
   assertEquals(agent.sandbox.egressAllowHosts, []);
+});
+
+// --- Outbound lint override tests ---
+
+function withOutboundLintChecksEnv(value: string | undefined, fn: () => void): void {
+  const prev = process.env["AGENT_OUTBOUND_LINT_CHECKS"];
+  if (value === undefined) {
+    delete process.env["AGENT_OUTBOUND_LINT_CHECKS"];
+  } else {
+    process.env["AGENT_OUTBOUND_LINT_CHECKS"] = value;
+  }
+  try {
+    fn();
+  } finally {
+    if (prev === undefined) {
+      delete process.env["AGENT_OUTBOUND_LINT_CHECKS"];
+    } else {
+      process.env["AGENT_OUTBOUND_LINT_CHECKS"] = prev;
+    }
+  }
+}
+
+function assertOutboundLintEnvError(fn: () => void): void {
+  const error = assertThrows(fn, ConfigError);
+  assertEquals(error.code, ErrorCode.CONFIG_INVALID);
+  const context = error.context as Record<string, unknown> | undefined;
+  assertEquals(context?.field, "AGENT_OUTBOUND_LINT_CHECKS");
+  assertEquals(error.message.includes("AGENT_OUTBOUND_LINT_CHECKS"), true);
+}
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS parses a JSON array in order", () => {
+  withOutboundLintChecksEnv('["/opt/a/lint.sh","/opt/b/convert.py"]', () => {
+    const config: Record<string, unknown> = {};
+    applyEnvOverrides(config);
+    const skills = config.skills as { outboundLint: { checks: string[] } };
+    assertEquals(skills.outboundLint.checks, ["/opt/a/lint.sh", "/opt/b/convert.py"]);
+  });
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS rejects malformed JSON", () => {
+  withOutboundLintChecksEnv("[not json", () => {
+    assertOutboundLintEnvError(() => applyEnvOverrides({}));
+  });
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS rejects non-array JSON before coercion", () => {
+  for (const value of ["{}", '"text"', "true", "123"]) {
+    withOutboundLintChecksEnv(value, () => {
+      assertOutboundLintEnvError(() => applyEnvOverrides({}));
+    });
+  }
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS assigns null and empty arrays", () => {
+  withOutboundLintChecksEnv("null", () => {
+    const config: Record<string, unknown> = {};
+    applyEnvOverrides(config);
+    const skills = config.skills as { outboundLint: { checks: unknown } };
+    assertEquals(skills.outboundLint.checks, null);
+  });
+  withOutboundLintChecksEnv("[]", () => {
+    const config: Record<string, unknown> = {};
+    applyEnvOverrides(config);
+    const skills = config.skills as { outboundLint: { checks: unknown } };
+    assertEquals(skills.outboundLint.checks, []);
+  });
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS creates missing or null skills", () => {
+  for (const config of [{}, { skills: null }] as Record<string, unknown>[]) {
+    withOutboundLintChecksEnv('["/opt/a.sh"]', () => {
+      applyEnvOverrides(config);
+    });
+    const skills = config.skills as { outboundLint: { checks: string[] } };
+    assertEquals(skills.outboundLint.checks, ["/opt/a.sh"]);
+  }
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS rejects a non-mapping skills parent", () => {
+  for (const skills of [false, "scalar", []]) {
+    withOutboundLintChecksEnv('["/opt/a.sh"]', () => {
+      assertOutboundLintEnvError(() => applyEnvOverrides({ skills }));
+    });
+  }
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS checks skills before send-file overrides repair it", () => {
+  process.env["SKILL_SEND_FILE_ENABLED"] = "false";
+  try {
+    withOutboundLintChecksEnv('["/opt/a.sh"]', () => {
+      assertOutboundLintEnvError(() => applyEnvOverrides({ skills: false }));
+    });
+
+    const config: Record<string, unknown> = { skills: null };
+    withOutboundLintChecksEnv('["/opt/a.sh"]', () => {
+      applyEnvOverrides(config);
+    });
+    const skills = config.skills as {
+      outboundLint: { checks: string[] };
+      sendFile: { enabled: boolean };
+    };
+    assertEquals(skills.outboundLint.checks, ["/opt/a.sh"]);
+    assertEquals(skills.sendFile.enabled, false);
+  } finally {
+    delete process.env["SKILL_SEND_FILE_ENABLED"];
+  }
+});
+
+test("applyEnvOverrides - AGENT_OUTBOUND_LINT_CHECKS does not repair a malformed outboundLint", () => {
+  for (const outboundLint of [null, "scalar", []]) {
+    const config: Record<string, unknown> = { skills: { outboundLint } };
+    withOutboundLintChecksEnv('["/opt/a.sh"]', () => {
+      applyEnvOverrides(config);
+    });
+    const skills = config.skills as { outboundLint: unknown };
+    assertEquals(skills.outboundLint, outboundLint);
+  }
+});
+
+test("applyEnvOverrides - empty AGENT_OUTBOUND_LINT_CHECKS does not override", () => {
+  const config: Record<string, unknown> = {
+    skills: { outboundLint: { checks: ["/yaml/a.sh"] } },
+  };
+  withOutboundLintChecksEnv("", () => {
+    applyEnvOverrides(config);
+  });
+  const skills = config.skills as { outboundLint: { checks: string[] } };
+  assertEquals(skills.outboundLint.checks, ["/yaml/a.sh"]);
 });
