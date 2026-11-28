@@ -25,7 +25,7 @@ The daemon SHALL run outbound built-ins only from the protected release installa
 
 ### Requirement: Covered Delivery Payload File
 
-On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` captions SHALL use the staged payload file as the checked and delivered source. The server SHALL validate an absolute, readable regular file inside the session staging directory, using real paths and the size cap, and read it once before checking. Text-only API calls SHALL use a private temporary payload for lint.
+On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` captions SHALL use the staged payload file as their checked and delivered source. The server SHALL read it once and validate path containment, regular-file type, size, readability, and UTF-8 before checking. Text-only API calls SHALL use a private temporary payload for lint.
 
 #### Scenario: Staged file is the single source
 
@@ -38,7 +38,7 @@ On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` captions SHA
 
 #### Scenario: Invalid payload path is refused before any checker
 
-- **WHEN** the supplied path is relative, outside the session staging directory, escapes it through a symlink, is not a regular file, is unreadable, or exceeds the payload size cap
+- **WHEN** the supplied path is relative, outside the session staging directory, escapes it through a symlink, is not a regular file, is unreadable, exceeds the payload size cap, or names a draft with invalid UTF-8
 - **THEN** the skill SHALL return `SKILL_OUTBOUND_PAYLOAD_INVALID` without running a checker or touching the platform
 - **AND** the error SHALL instruct the agent to write the payload under the session staging directory and pass its absolute path
 
@@ -51,7 +51,7 @@ On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` captions SHA
 
 #### Scenario: Text-only API caller uses a private fallback file
 
-- **GIVEN** a covered invocation with no payload path parameter
+- **GIVEN** a covered invocation with no payload path parameter and an available protected package
 - **WHEN** the handler reaches the lint gate
 - **THEN** the runner SHALL write the posted text to a private temporary `.md` file in a `0700` directory with `0600` permissions
 - **AND** every launched checker SHALL receive that one path, including when no extras are configured
@@ -99,16 +99,18 @@ For each covered lint run, the daemon SHALL settle the fixed built-ins sequentia
 
 - **WHEN** either stage spawns a check
 - **THEN** it SHALL use the daemon working directory captured at composition
-- **AND** the built-ins SHALL use only a fixed OS tool search path as their supplied environment
+- **AND** the built-ins SHALL receive only a fixed OS tool search path and a runner-created private scratch path in their supplied environment
 - **AND** extras SHALL keep an empty supplied environment
 - **AND** no stage SHALL use a shell command string or supply stdin
-- **AND** no request, session, workspace, or agent value other than the staged path and supported review flag SHALL be added to argv or the environment
+- **AND** no request, session, workspace, or agent value other than the staged path and supported review flag SHALL be added to argv
+- **AND** the runner SHALL NOT forward agent or request environment values
 
 #### Scenario: Deadline kills remaining checks
 
 - **WHEN** the shared deadline expires with a check running or its output undrained, or before another check starts
-- **THEN** the runner SHALL stop launching checks, send `SIGKILL` to unfinished launched checks, destroy their pipes, and settle without waiting for `close`
+- **THEN** the runner SHALL stop launching checks, send `SIGKILL` to unfinished extras and unfinished built-in process groups, destroy their pipes, and settle without waiting for `close`
 - **AND** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE`
+- **AND** the runner SHALL remove the built-in scratch directory even if a helper was still draining output at the deadline
 
 #### Scenario: A spawn failure is not a pass
 
@@ -118,7 +120,7 @@ For each covered lint run, the daemon SHALL settle the fixed built-ins sequentia
 
 ### Requirement: Outbound Check Result And Diagnostics
 
-Delivery SHALL proceed only when all required checks exit zero. Numeric nonzero exits SHALL reject, with the first failure in built-in then extras order supplying the exit code. Launch failure, signal, fatal I/O, or deadline SHALL produce unavailable and take precedence. Checker output SHALL affect diagnostics only.
+Delivery SHALL proceed only when all required checks exit zero. Numeric nonzero exits SHALL reject, with the first failure in built-in then extras order supplying the exit code. Launch failure, signal, runner setup or stream I/O failure, or deadline SHALL produce unavailable and take precedence. Checker output SHALL affect diagnostics only.
 
 #### Scenario: Every check passes
 

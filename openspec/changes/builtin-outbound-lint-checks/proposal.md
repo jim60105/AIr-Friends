@@ -9,7 +9,7 @@ Discord and Misskey delivery currently skips outbound lint unless an operator co
 - For every covered delivery, run `writing-style-guideline`, `chinese-content-writing-guideline`, and `chinese-traditional-conversion` in that order. Let all three settle before starting any operator-supplied checker.
 - Run the built-ins from a protected, release-matched installation. Ship it in the stock image and provide the same installation for native Linux deployments.
 - **BREAKING**: Omission no longer disables lint. Helm, environment, and YAML select extras only. Existing entries for the shipped checkers at their documented paths are redundant and run only once, from the protected installation.
-- Preserve the delivery scope, staging and recovery contracts, and the existing result format. The converter checks without rewriting the draft.
+- Preserve delivery scope, staging, recovery, and the existing result format. Reject invalid UTF-8 before a checker can silently skip it. The converter checks without rewriting the draft.
 
 ## Capabilities
 
