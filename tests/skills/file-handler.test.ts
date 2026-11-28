@@ -812,7 +812,7 @@ test("FileHandler - the checker receives exactly the staged caption bytes", asyn
     );
     const handler = new FileHandler(
       { enabled: true },
-      createOutboundLint([check], checkRoot),
+      createOutboundLint({ builtIns: [], extraChecks: [check], daemonCwd: checkRoot }),
     );
 
     const result = await handler.handleSendFile(

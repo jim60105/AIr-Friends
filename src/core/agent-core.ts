@@ -13,7 +13,7 @@ import { IdentityRegistry } from "./identity-registry.ts";
 import { ReminderStore } from "./reminder-store.ts";
 import { ReplyPolicyEvaluator } from "./reply-policy.ts";
 import { SkillRegistry } from "@skills/registry.ts";
-import { createOutboundLint } from "@skills/outbound-lint.ts";
+import { createOutboundLint, resolveBuiltinOutboundLintChecks } from "@skills/outbound-lint.ts";
 import { SessionRegistry } from "../skill-api/session-registry.ts";
 import { SkillAPIServer } from "../skill-api/server.ts";
 import { AgentProcessPool } from "./agent-process-pool.ts";
@@ -90,10 +90,14 @@ export class AgentCore {
     });
 
     // Initialize skill registry
-    const outboundChecks = config.skills?.outboundLint?.checks;
-    const outboundLint = outboundChecks
-      ? createOutboundLint(outboundChecks, process.cwd())
-      : undefined;
+    // The protected built-ins always run for covered deliveries. Operator
+    // configuration selects extras only; a missing or unsafe protected package
+    // records an unavailable plan without aborting startup.
+    const outboundLint = createOutboundLint({
+      builtIns: resolveBuiltinOutboundLintChecks(),
+      extraChecks: config.skills?.outboundLint?.checks ?? [],
+      daemonCwd: process.cwd(),
+    });
     let reminderStore: ReminderStore | undefined;
     if (config.reminders?.enabled) {
       reminderStore = new ReminderStore(config.reminders.persistPath);

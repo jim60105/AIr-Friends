@@ -1144,7 +1144,7 @@ async function runOutboundLintRecovery(shape: "per-spawn" | "pooled"): Promise<v
       "exit 0\n",
     { mode: 0o755 },
   );
-  const lint = createOutboundLint([checker], checkerDir);
+  const lint = createOutboundLint({ builtIns: [], extraChecks: [checker], daemonCwd: checkerDir });
   const h = await createHarness({
     name: `lint-recovery-${shape}`,
     agentType: "omp",
@@ -1264,7 +1264,7 @@ async function createHandoffLint(
     { mode: 0o755 },
   );
   return {
-    lint: createOutboundLint([checker], dir),
+    lint: createOutboundLint({ builtIns: [], extraChecks: [checker], daemonCwd: dir }),
     cleanup: async () => {
       await fsp.rm(dir, { recursive: true }).catch(() => {});
     },
