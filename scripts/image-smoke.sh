@@ -1,4 +1,20 @@
 #!/bin/sh
+# Copyright (C) 2026 Jim Chen <Jim@ChenJ.im>, licensed under GPL-3.0-or-later
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# ==================================================================
+#
 # scripts/image-smoke.sh — smoke the packaged Bun image under the deployment's
 # container permissions (OpenSpec `package-bun-container-image`, design D4).
 #
@@ -31,30 +47,21 @@
 # because `.containerignore` excludes it from the image.
 set -eu
 
+readonly CHECKS="help tools browser skill-config skill-run outbound-lint in-image-tests seccomp-enosys"
+
 usage() {
-  echo "usage: sh scripts/image-smoke.sh [--only <check>] <final-image> <test-image>" >&2
+  printf 'usage: sh scripts/image-smoke.sh [--only <check>] <final-image> <test-image>\n' >&2
   exit 2
 }
 
 fail() {
-  echo "not ok $1: $2" >&2
+  printf 'not ok %s: %s\n' "$1" "$2" >&2
   exit 1
 }
 
 podman_run() {
   podman run --rm --user 1000:0 --cap-drop ALL --security-opt no-new-privileges "$@"
 }
-
-only=""
-if [ "${1:-}" = "--only" ]; then
-  [ $# -ge 2 ] || usage
-  only="$2"
-  shift 2
-fi
-[ $# -eq 2 ] || usage
-final_image="$1"
-test_image="$2"
-repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
 check_help() {
   podman_run "$final_image" \
@@ -64,6 +71,7 @@ check_help() {
 }
 
 check_tools() {
+  # shellcheck disable=SC2016 # the quoted program expands inside the container
   podman_run "$final_image" sh -c '
     set -eu
     test "$(bun --version)" = "1.4.4"
@@ -102,6 +110,7 @@ check_browser() {
 }
 
 check_skill_config() {
+  # shellcheck disable=SC2016 # the quoted program expands inside the container
   podman_run "$final_image" sh -c '
     set -eu
     test "$(stat -c "%U:%G %a %s" /opt/air/skill-bunfig.toml)" = "root:root 444 0"
@@ -325,13 +334,29 @@ dispatch() {
   esac
 }
 
-if [ -n "$only" ]; then
-  case " help tools browser skill-config skill-run outbound-lint in-image-tests seccomp-enosys " in
-    *" $only "*) dispatch "$only" ;;
-    *) echo "unknown check: $only" >&2; usage ;;
-  esac
-else
-  for check in help tools browser skill-config skill-run outbound-lint in-image-tests seccomp-enosys; do
-    dispatch "$check"
-  done
-fi
+main() {
+  only=""
+  if [ "${1:-}" = "--only" ]; then
+    [ $# -ge 2 ] || usage
+    only="$2"
+    shift 2
+  fi
+  [ $# -eq 2 ] || usage
+  final_image="$1"
+  test_image="$2"
+  repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+
+  if [ -n "$only" ]; then
+    case " $CHECKS " in
+      *" $only "*) dispatch "$only" ;;
+      *) printf 'unknown check: %s\n' "$only" >&2; usage ;;
+    esac
+  else
+    # shellcheck disable=SC2086 # the check list is intentionally word-split
+    for check in $CHECKS; do
+      dispatch "$check"
+    done
+  fi
+}
+
+main "$@"

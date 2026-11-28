@@ -26,19 +26,16 @@
 
 set -Eeuo pipefail
 
-binary="${1:-/usr/local/bin/chromium}"
-
-RED=$'\033[0;31m'
-RESET=$'\033[0m'
+readonly RED=$'\033[0;31m'
+readonly RESET=$'\033[0m'
 
 die() {
   echo "${RED}ERROR: $*${RESET}" >&2
   exit 1
 }
 
-[[ -x $binary ]] || die "browser executable not found or not executable: $binary"
-
-profile="$(mktemp -d)"
+# Set by main() and read by cleanup(), so neither may be localized.
+profile=""
 browser_pid=""
 
 cleanup() {
@@ -48,21 +45,32 @@ cleanup() {
   fi
   rm -rf -- "$profile"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
-"$binary" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
-  --user-data-dir="$profile" --remote-debugging-port=0 about:blank \
-  >/dev/null 2>&1 &
-browser_pid=$!
+main() {
+  local binary="${1:-/usr/local/bin/chromium}"
 
-for _ in $(seq 1 40); do
-  [[ -s "$profile/DevToolsActivePort" ]] && break
-  sleep 0.5
-done
+  [[ -x $binary ]] || die "browser executable not found or not executable: $binary"
 
-[[ -s "$profile/DevToolsActivePort" ]] ||
-  die "headless browser did not expose a DevTools endpoint"
+  profile="$(mktemp -d)"
 
-echo "Headless browser verified: $("$binary" --version)"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  "$binary" --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+    --user-data-dir="$profile" --remote-debugging-port=0 about:blank \
+    >/dev/null 2>&1 &
+  browser_pid=$!
+
+  for _ in {1..40}; do
+    [[ -s "$profile/DevToolsActivePort" ]] && break
+    sleep 0.5
+  done
+
+  [[ -s "$profile/DevToolsActivePort" ]] ||
+    die "headless browser did not expose a DevTools endpoint"
+
+  echo "Headless browser verified: $("$binary" --version)"
+}
+
+main "$@"

@@ -67,8 +67,8 @@ readonly CURL_ARGS=(
   --retry-max-time 900 --connect-timeout 30 --max-time 900
 )
 
-RED=$'\033[0;31m'
-RESET=$'\033[0m'
+readonly RED=$'\033[0;31m'
+readonly RESET=$'\033[0m'
 
 die() {
   echo "${RED}ERROR: $*${RESET}" >&2
@@ -83,169 +83,176 @@ Usage: unpack-chromium.sh resolve --output <dir> [--build-identity <text>]
 EOF
 }
 
-mode="unpack"
-arch=""
-output=""
-license_sha256=""
-build_identity=""
-release_json=""
+# Created by main() and read by the EXIT trap, so it may not be localized.
+workdir=""
 
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-  resolve) mode="resolve" && shift ;;
-  --arch) arch="${2:-}" && shift 2 ;;
-  --output) output="${2:-}" && shift 2 ;;
-  --license-sha256) license_sha256="${2:-}" && shift 2 ;;
-  --build-identity) build_identity="${2:-}" && shift 2 ;;
-  --release-json) release_json="${2:-}" && shift 2 ;;
-  -h | --help) usage && exit 0 ;;
-  *) die "unknown argument: $1" ;;
-  esac
-done
+main() {
+  local mode="unpack"
+  local arch=""
+  local output=""
+  local license_sha256=""
+  local build_identity=""
+  local release_json=""
 
-[[ -n $output ]] || die "--output is required"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+    resolve) mode="resolve" && shift ;;
+    --arch) arch="${2:-}" && shift 2 ;;
+    --output) output="${2:-}" && shift 2 ;;
+    --license-sha256) license_sha256="${2:-}" && shift 2 ;;
+    --build-identity) build_identity="${2:-}" && shift 2 ;;
+    --release-json) release_json="${2:-}" && shift 2 ;;
+    -h | --help) usage && exit 0 ;;
+    *) die "unknown argument: $1" ;;
+    esac
+  done
 
-# Refuse before creating anything or starting any child process: this step runs
-# the downloaded browser, so no credential may be in scope at all.
-if [[ $mode != resolve ]] &&
-  [[ -n ${GITHUB_TOKEN:-} || -e /run/secrets/github_token ]]; then
-  die "the unpack step must never see a credential
+  [[ -n $output ]] || die "--output is required"
+
+  # Refuse before creating anything or starting any child process: this step runs
+  # the downloaded browser, so no credential may be in scope at all.
+  if [[ $mode != resolve ]] &&
+    [[ -n ${GITHUB_TOKEN:-} || -e /run/secrets/github_token ]]; then
+    die "the unpack step must never see a credential
 Unset GITHUB_TOKEN and run 'resolve' as a separate step before unpacking."
-fi
-
-for tool in curl jq tar sha256sum bun; do
-  command -v "$tool" >/dev/null 2>&1 || die "$tool is required but not installed"
-done
-
-workdir="$(mktemp -d)"
-trap 'rm -rf -- "$workdir"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-# ---------------------------------------------------------------------------
-# Resolve: authenticated metadata only, no downloaded code runs here.
-# ---------------------------------------------------------------------------
-
-if [[ $mode == resolve ]]; then
-  # The explicit secret mount wins over an ambient variable, so an accidental
-  # export can never silently substitute a different credential in CI.
-  if [[ -r /run/secrets/github_token ]]; then
-    github_token="$(< /run/secrets/github_token)"
-  else
-    github_token="${GITHUB_TOKEN:-}"
-  fi
-  # `readonly` keeps later commands from clobbering it.
-  readonly github_token="${github_token//[[:space:]]/}"
-  # Drop the ambient variable before the first external command, and make sure
-  # this copy is never exported to a child either.
-  unset GITHUB_TOKEN
-  export -n github_token
-  mkdir -p "$output"
-
-  auth_args=()
-  if [[ -n $github_token ]]; then
-    # A space or newline inside the header value makes curl send a malformed
-    # request; it is stripped above. The value is passed as a FILE so it never
-    # appears in curl's argv (`/proc/<pid>/cmdline`) or in shell history.
-    (
-      umask 077
-      printf 'Authorization: Bearer %s\n' "$github_token" >"$workdir/auth.hdr"
-    )
-    auth_args=(-H "@${workdir}/auth.hdr")
   fi
 
-  echo "Resolving the latest Chromium release (build ${build_identity:-unknown})"
-  if [[ -n $github_token ]]; then
-    echo "Presenting a bearer token to the release API (authenticated quota)"
+  for tool in curl jq tar sha256sum bun; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is required but not installed"
+  done
+
+  workdir="$(mktemp -d)"
+  trap 'rm -rf -- "$workdir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  # ---------------------------------------------------------------------------
+  # Resolve: authenticated metadata only, no downloaded code runs here.
+  # ---------------------------------------------------------------------------
+
+  if [[ $mode == resolve ]]; then
+    # The explicit secret mount wins over an ambient variable, so an accidental
+    # export can never silently substitute a different credential in CI.
+    if [[ -r /run/secrets/github_token ]]; then
+      github_token="$(< /run/secrets/github_token)"
+    else
+      github_token="${GITHUB_TOKEN:-}"
+    fi
+    # `readonly` keeps later commands from clobbering it.
+    readonly github_token="${github_token//[[:space:]]/}"
+    # Drop the ambient variable before the first external command, and make sure
+    # this copy is never exported to a child either.
+    unset GITHUB_TOKEN
+    export -n github_token
+    mkdir -p "$output"
+
+    auth_args=()
+    if [[ -n $github_token ]]; then
+      # A space or newline inside the header value makes curl send a malformed
+      # request; it is stripped above. The value is passed as a FILE so it never
+      # appears in curl's argv (`/proc/<pid>/cmdline`) or in shell history.
+      (
+        umask 077
+        printf 'Authorization: Bearer %s\n' "$github_token" >"$workdir/auth.hdr"
+      )
+      auth_args=(-H "@${workdir}/auth.hdr")
+    fi
+
+    echo "Resolving the latest Chromium release (build ${build_identity:-unknown})"
+    if [[ -n $github_token ]]; then
+      echo "Presenting a bearer token to the release API (authenticated quota)"
+    fi
+    # `--fail-with-body` keeps the retry loop for transport and HTTP errors while
+    # still writing the response body and headers, so a failure can be explained.
+    curl "${CURL_ARGS[@]}" "${auth_args[@]}" -sS --fail-with-body \
+      -H "Accept: application/vnd.github+json" \
+      -D "$workdir/headers" -o "$workdir/release.json" "$API_URL" || true
+    rm -f "${workdir}/auth.hdr"
+
+    status_line="$(grep -a '^HTTP/' "$workdir/headers" | tail -1 || true)"
+    # Headers arrive CRLF-terminated with a trailing space after the status code;
+    # word-splitting yields `HTTP/2` and the numeric status.
+    read -r _ status _ <<< "${status_line//$'\r'/}"
+    if [[ $status != "200" ]]; then
+      {
+        echo "${RED}ERROR: the release API answered ${status:-no-response}: ${API_URL}${RESET}"
+        echo "Anonymous GitHub API calls are limited to 60 per hour per IP; pass a"
+        echo "token as the github_token build secret (CI) or set GITHUB_TOKEN (local)."
+        for header in x-ratelimit-limit x-ratelimit-remaining x-ratelimit-reset \
+          retry-after x-github-request-id; do
+          line="$(grep -a -i "^${header}:" "$workdir/headers" | tail -1 || true)"
+          value="${line#*: }"
+          value="${value%$'\r'}"
+          if [[ -n $value ]]; then echo "${header}: ${value}"; fi
+        done
+      } >&2
+      exit 1
+    fi
+
+    tag="$(jq -r '.tag_name // empty' "$workdir/release.json")"
+    [[ -n $tag ]] || die "the release response carries no tag_name"
+    install -m 0644 "$workdir/release.json" "$output/release.json"
+    echo "Resolved Chromium release ${tag} -> ${output}/release.json"
+    exit 0
   fi
-  # `--fail-with-body` keeps the retry loop for transport and HTTP errors while
-  # still writing the response body and headers, so a failure can be explained.
-  curl "${CURL_ARGS[@]}" "${auth_args[@]}" -sS --fail-with-body \
-    -H "Accept: application/vnd.github+json" \
-    -D "$workdir/headers" -o "$workdir/release.json" "$API_URL" || true
-  rm -f "${workdir}/auth.hdr"
 
-  status_line="$(grep -a '^HTTP/' "$workdir/headers" | tail -1 || true)"
-  # Headers arrive CRLF-terminated with a trailing space after the status code;
-  # word-splitting yields `HTTP/2` and the numeric status.
-  read -r _ status _ <<< "${status_line//$'\r'/}"
-  if [[ $status != "200" ]]; then
-    {
-      echo "${RED}ERROR: the release API answered ${status:-no-response}: ${API_URL}${RESET}"
-      echo "Anonymous GitHub API calls are limited to 60 per hour per IP; pass a"
-      echo "token as the github_token build secret (CI) or set GITHUB_TOKEN (local)."
-      for header in x-ratelimit-limit x-ratelimit-remaining x-ratelimit-reset \
-        retry-after x-github-request-id; do
-        line="$(grep -a -i "^${header}:" "$workdir/headers" | tail -1 || true)"
-        value="${line#*: }"
-        value="${value%$'\r'}"
-        if [[ -n $value ]]; then echo "${header}: ${value}"; fi
-      done
-    } >&2
-    exit 1
-  fi
+  # ---------------------------------------------------------------------------
+  # Unpack: anonymous download, digest verification, then the browser runs.
+  # ---------------------------------------------------------------------------
 
-  tag="$(jq -r '.tag_name // empty' "$workdir/release.json")"
-  [[ -n $tag ]] || die "the release response carries no tag_name"
-  install -m 0644 "$workdir/release.json" "$output/release.json"
-  echo "Resolved Chromium release ${tag} -> ${output}/release.json"
-  exit 0
-fi
+  [[ -n $release_json ]] || die "--release-json is required (run 'resolve' first)"
+  [[ -f $release_json ]] || die "the resolved release metadata is missing: ${release_json}"
+  [[ -n $arch ]] || die "--arch is required"
+  [[ -n $license_sha256 ]] || die "--license-sha256 is required"
 
-# ---------------------------------------------------------------------------
-# Unpack: anonymous download, digest verification, then the browser runs.
-# ---------------------------------------------------------------------------
+  case "$arch" in
+  amd64) asset_arch="x64" ;;
+  arm64) asset_arch="arm64" ;;
+  *) die "unsupported architecture: $arch" ;;
+  esac
 
-[[ -n $release_json ]] || die "--release-json is required (run 'resolve' first)"
-[[ -f $release_json ]] || die "the resolved release metadata is missing: ${release_json}"
-[[ -n $arch ]] || die "--arch is required"
-[[ -n $license_sha256 ]] || die "--license-sha256 is required"
+  tag="$(jq -r '.tag_name // empty' "$release_json")"
+  [[ -n $tag ]] || die "the release metadata carries no tag_name"
+  version="${tag#v}"
+  major="${version%%.*}"
+  asset="chromium-v${version}-pack.${asset_arch}.tar"
 
-case "$arch" in
-amd64) asset_arch="x64" ;;
-arm64) asset_arch="arm64" ;;
-*) die "unsupported architecture: $arch" ;;
-esac
+  asset_count="$(jq -r --arg name "$asset" \
+    '[.assets[] | select(.name == $name)] | length' "$release_json")"
+  [[ $asset_count == 1 ]] ||
+    die "expected exactly one release asset named ${asset}, found ${asset_count}"
 
-tag="$(jq -r '.tag_name // empty' "$release_json")"
-[[ -n $tag ]] || die "the release metadata carries no tag_name"
-version="${tag#v}"
-major="${version%%.*}"
-asset="chromium-v${version}-pack.${asset_arch}.tar"
+  asset_digest="$(jq -r --arg name "$asset" \
+    '.assets[] | select(.name == $name) | .digest // empty' "$release_json")"
+  asset_url="$(jq -r --arg name "$asset" \
+    '.assets[] | select(.name == $name) | .browser_download_url' "$release_json")"
+  [[ $asset_digest == sha256:* ]] || die "asset ${asset} carries no sha256 digest"
+  [[ -n $asset_url ]] || die "asset ${asset} carries no download URL"
 
-asset_count="$(jq -r --arg name "$asset" \
-  '[.assets[] | select(.name == $name)] | length' "$release_json")"
-[[ $asset_count == 1 ]] ||
-  die "expected exactly one release asset named ${asset}, found ${asset_count}"
+  echo "Downloading ${tag} asset ${asset}"
+  curl "${CURL_ARGS[@]}" -fsSL "$asset_url" -o "$workdir/pack.tar"
+  echo "${asset_digest#sha256:}  ${workdir}/pack.tar" | sha256sum -c -
 
-asset_digest="$(jq -r --arg name "$asset" \
-  '.assets[] | select(.name == $name) | .digest // empty' "$release_json")"
-asset_url="$(jq -r --arg name "$asset" \
-  '.assets[] | select(.name == $name) | .browser_download_url' "$release_json")"
-[[ $asset_digest == sha256:* ]] || die "asset ${asset} carries no sha256 digest"
-[[ -n $asset_url ]] || die "asset ${asset} carries no download URL"
+  mkdir -p "$workdir/pack" "$output"
+  tar -xf "$workdir/pack.tar" -C "$workdir/pack"
+  [[ -f "$workdir/pack/chromium.br" ]] || die "the pack does not contain chromium.br"
 
-echo "Downloading ${tag} asset ${asset}"
-curl "${CURL_ARGS[@]}" -fsSL "$asset_url" -o "$workdir/pack.tar"
-echo "${asset_digest#sha256:}  ${workdir}/pack.tar" | sha256sum -c -
-
-mkdir -p "$workdir/pack" "$output"
-tar -xf "$workdir/pack.tar" -C "$workdir/pack"
-[[ -f "$workdir/pack/chromium.br" ]] || die "the pack does not contain chromium.br"
-
-CHROMIUM_BR="$workdir/pack/chromium.br" CHROMIUM_OUT="$output/chromium" bun -e '
+  CHROMIUM_BR="$workdir/pack/chromium.br" CHROMIUM_OUT="$output/chromium" bun -e '
 const fs = require("node:fs");
 const z = require("node:zlib");
 fs.writeFileSync(process.env.CHROMIUM_OUT, z.brotliDecompressSync(fs.readFileSync(process.env.CHROMIUM_BR)), {
   mode: 0o755,
 });
 '
-chmod 0755 "$output/chromium"
+  chmod 0755 "$output/chromium"
 
-reported_version="$("$output/chromium" --version)"
-echo "Headless browser ${tag}: ${reported_version}"
-[[ $reported_version == "Chromium ${major}."* ]] ||
-  die "browser reports '${reported_version}', which does not match release ${tag}"
+  reported_version="$("$output/chromium" --version)"
+  echo "Headless browser ${tag}: ${reported_version}"
+  [[ $reported_version == "Chromium ${major}."* ]] ||
+    die "browser reports '${reported_version}', which does not match release ${tag}"
 
-curl "${CURL_ARGS[@]}" -fsSL "${RAW_URL}/${tag}/LICENSE" -o "$output/LICENSE"
-echo "${license_sha256}  ${output}/LICENSE" | sha256sum -c -
+  curl "${CURL_ARGS[@]}" -fsSL "${RAW_URL}/${tag}/LICENSE" -o "$output/LICENSE"
+  echo "${license_sha256}  ${output}/LICENSE" | sha256sum -c -
+}
+
+main "$@"
