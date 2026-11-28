@@ -2162,9 +2162,6 @@ test.skipIf(
           assert(modelVisible.includes(NATIVE_LINT_RULE), boundedText(modelVisible));
           assert(modelVisible.includes("L1:1"), boundedText(modelVisible));
           assert(modelVisible.includes(NATIVE_LINT_FIX), boundedText(modelVisible));
-          // The code and finding are inline; a native harness may additionally
-          // offer the full tool output, but reading it is never required.
-
           assertEquals(skillApi.calls.length, 1, "the real script called the fixture exactly once");
           const call = skillApi.calls[0];
           assertEquals(call.authorization, `Bearer ${jwt}`);
@@ -2173,20 +2170,14 @@ test.skipIf(
 
           const line = skillApi.resultLine();
           assert(line.endsWith("\n"), "the CLI line includes its trailing LF");
-          // Native tool output may cap the transcript and attach the full
-          // output separately, so tie the visible bytes to the REAL CLI line
-          // without requiring the complete line (which the cap may omit).
-          const cliPrefix = line.trim().slice(0, 240);
           assert(
-            modelVisible.includes(cliPrefix),
-            `the first model-visible tool result embeds the real CLI rejection prefix: ${
-              boundedText(modelVisible)
-            }`,
+            modelVisible.includes(line.slice(0, -1)),
+            `the complete CLI rejection reaches the model inline: ${boundedText(modelVisible)}`,
           );
           const serializedBytes = Buffer.byteLength(line, "utf8");
           assert(
-            serializedBytes >= 950 && serializedBytes <= 1_024,
-            `the rejecting line exercises the ceiling: ${serializedBytes} bytes`,
+            serializedBytes >= 760 && serializedBytes <= 768,
+            `the rejecting line exercises the 768-byte ceiling: ${serializedBytes} bytes`,
           );
           const parsed = JSON.parse(line) as {
             success: boolean;
