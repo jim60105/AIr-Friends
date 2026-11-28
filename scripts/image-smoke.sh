@@ -194,7 +194,11 @@ check_outbound_lint() {
   # Native provisioning on a disposable root container: remove the image copy,
   # install from the release checkout, reinstall over the populated tree, and
   # prove an incomplete preparation leaves the working tree untouched.
+  # A tmpfs gives the fixed target the normal writable filesystem a host
+  # deployment has; on the image overlay a rename can resurrect the
+  # lower-layer directory once the renamed upper copy is removed.
   podman run --rm --user 0:0 --entrypoint sh \
+    --tmpfs /opt/air:rw,mode=0755 \
     -v "$repo_root:/source:ro,Z" \
     -v "$repo_root/tests/image/outbound-lint-smoke.ts:/app/.outbound-lint-smoke.ts:ro,Z" \
     "$final_image" -ec '
@@ -202,6 +206,7 @@ check_outbound_lint() {
     mv /opt/air/outbound-lint /opt/air/outbound-lint.from-image
     test ! -e /opt/air/outbound-lint
     sh /source/scripts/install-outbound-lint.sh /source
+    test "$(stat -c "%U:%G %a" /opt/air/outbound-lint)" = "root:root 755"
     test "$(stat -c "%U:%G %a" /opt/air/outbound-lint/chinese-traditional-conversion/scripts/convert.py)" = "root:root 555"
     sh /source/scripts/install-outbound-lint.sh /source
     mkdir -p /tmp/incomplete/skills

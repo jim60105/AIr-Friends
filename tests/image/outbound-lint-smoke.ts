@@ -14,6 +14,7 @@ import fsp from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentCore } from "@core/agent-core.ts";
+import { sessionStagingDir } from "@core/session-staging.ts";
 import type { SkillContext } from "@skills/types.ts";
 import {
   OUTBOUND_LINT_REJECTED,
@@ -127,17 +128,21 @@ async function main(): Promise<void> {
       timestamp: new Date(),
     });
     await fsp.mkdir(workspace.tmpPath, { recursive: true });
+    const sessionId = "smoke-session";
+    const stagingDir = sessionStagingDir(workspace, sessionId);
+    await fsp.mkdir(stagingDir, { recursive: true });
     const context: SkillContext = {
       workspace,
       platformAdapter: adapter as unknown as PlatformAdapter,
       channelId: "smoke-channel",
       userId: "smoke-user",
+      sessionId,
     };
 
     let sequence = 0;
     const stage = async (bytes: string | Buffer): Promise<string> => {
       sequence += 1;
-      const path = join(workspace.tmpPath, `draft-${sequence}.md`);
+      const path = join(stagingDir, `draft-${sequence}.md`);
       await fsp.writeFile(path, bytes);
       return path;
     };
@@ -157,9 +162,12 @@ async function main(): Promise<void> {
       ["chinese-content-writing-guideline", "您"],
       ["chinese-traditional-conversion", "這次補不了了"],
     ];
+    let styleDraftPath = "";
     for (const [label, draft] of rejections) {
       const before = adapter.replies.length;
-      const result = await send(await stage(draft));
+      const draftPath = await stage(draft);
+      if (label === "writing-style-guideline") styleDraftPath = draftPath;
+      const result = await send(draftPath);
       assert.equal(result.success, false, `${label} rejects`);
       assert.equal(result.code, OUTBOUND_LINT_REJECTED, `${label} typed rejection`);
       const diagnostic = String((result.data as Record<string, unknown>).diagnostic ?? "");
@@ -168,6 +176,13 @@ async function main(): Promise<void> {
       assert.equal(adapter.replies.length, before, `${label} performs no platform write`);
       assert.ok(serializedBytes(result) <= 768, `${label} rejection fits 768 bytes`);
     }
+
+    // Correct the rejected style draft in the SAME request session and retry
+    // the same staged path; the corrected delivery lands without acceptance.
+    await fsp.writeFile(styleDraftPath, "這是一段乾淨的文字。");
+    const corrected = await send(styleDraftPath);
+    assert.equal(corrected.success, true, "corrected style draft delivers");
+    assert.equal(adapter.replies.at(-1), "這是一段乾淨的文字。");
 
     // Converter review: the rejection names the acknowledgement, and the same
     // staged file then delivers once the agent acknowledges the review.

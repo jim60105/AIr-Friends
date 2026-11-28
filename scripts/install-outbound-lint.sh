@@ -38,8 +38,9 @@ die() {
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "install-outbound-lint: must run as root (native deployment provisioning)." >&2
-  echo "Without host root, run the stock rootless container instead, e.g.:" >&2
-  echo "  podman run --rm -v \"\$PWD:/src:Z\" -w /src docker.io/oven/bun:1.4.4-debian sh scripts/install-outbound-lint.sh /src" >&2
+  echo "Without host root, run the stock AIr-Friends application image instead;" >&2
+  echo "it already contains this protected installation. See" >&2
+  echo "docs/admin/deployment-modes.md for the rootless container setup." >&2
   exit 1
 fi
 
@@ -54,8 +55,8 @@ esac
 # Existing ancestors must be root-owned, non-symlinked directories that the
 # runtime user cannot replace. Missing ancestors are provisioned below.
 check_ancestor() {
-  [ -e "$1" ] || return 1
   [ ! -L "$1" ] || die "unsafe symlinked ancestor: $1"
+  [ -e "$1" ] || return 1
   [ -d "$1" ] || die "ancestor is not a directory: $1"
   owner=$(stat -c '%u' "$1")
   mode=$(stat -c '%a' "$1")
@@ -72,8 +73,8 @@ if ! check_ancestor /opt/air; then
   install -d -m 755 -o 0 -g 0 /opt/air
 fi
 
+[ ! -L "$TARGET" ] || die "refusing to replace symlinked installation: $TARGET"
 if [ -e "$TARGET" ]; then
-  [ ! -L "$TARGET" ] || die "refusing to replace symlinked installation: $TARGET"
   [ -d "$TARGET" ] || die "installation path is not a directory: $TARGET"
   owner=$(stat -c '%u' "$TARGET")
   [ "$owner" = 0 ] || die "installation path is not root-owned: $TARGET"
@@ -81,16 +82,32 @@ fi
 
 STAGING=''
 OLD=''
+LOCK=/opt/air/.outbound-lint.lock
 cleanup() {
   if [ -n "$STAGING" ] && [ -d "$STAGING" ]; then
-    rm -rf "$STAGING"
+    rm -rf "$STAGING" || true
   fi
-  # A publication failure restores the previous tree before this trap runs.
   if [ -n "$OLD" ] && [ -d "$OLD" ] && [ ! -e "$TARGET" ]; then
-    mv "$OLD" "$TARGET" || true
+    if mv -T "$OLD" "$TARGET"; then
+      OLD=''
+    else
+      echo "install-outbound-lint: previous installation remains at $OLD; restore it manually" >&2
+    fi
+  fi
+  if [ -d "$LOCK" ]; then
+    rmdir "$LOCK" 2>/dev/null || true
   fi
 }
-trap cleanup EXIT HUP INT TERM
+on_signal() {
+  cleanup
+  exit 1
+}
+trap cleanup EXIT
+trap on_signal HUP INT TERM
+
+if ! mkdir -m 700 "$LOCK" 2>/dev/null; then
+  die "another installation is running or left a lock: $LOCK"
+fi
 
 STAGING=$(mktemp -d /opt/air/.outbound-lint.XXXXXX)
 [ -d "$STAGING" ] || die "could not create a root-only staging directory"
@@ -120,23 +137,30 @@ echo "$DATA_FILES" | while IFS= read -r file; do
 done
 
 # Publish the complete tree. The service must already be stopped so no check
-# can read the old tree after it is moved aside.
+# can read the old tree after it is moved aside. The completed staging root is
+# made traversable for the runtime user only now, while it is still private.
+chmod 755 "$STAGING"
 if [ -e "$TARGET" ]; then
   OLD="$TARGET.old.$$"
-  [ ! -e "$OLD" ] || die "refusing to overwrite a leftover publication directory: $OLD"
-  mv "$TARGET" "$OLD" || die "could not move the previous installation aside"
+  [ ! -e "$OLD" ] && [ ! -L "$OLD" ] ||
+    die "refusing to overwrite a leftover publication directory: $OLD"
+  mv -T "$TARGET" "$OLD" || die "could not move the previous installation aside"
 fi
-if ! mv "$STAGING" "$TARGET"; then
+if ! mv -T "$STAGING" "$TARGET"; then
   if [ -n "$OLD" ]; then
-    mv "$OLD" "$TARGET" || true
-    OLD=''
+    if mv -T "$OLD" "$TARGET"; then
+      OLD=''
+    else
+      echo "install-outbound-lint: restore failed; previous tree is at $OLD" >&2
+    fi
   fi
   die "could not publish the complete installation"
 fi
 STAGING=''
 
 if [ -n "$OLD" ]; then
-  rm -rf "$OLD" || die "published successfully but could not remove the previous installation: $OLD"
+  rm -rf -- "$OLD" ||
+    die "published successfully but could not remove the previous installation: $OLD"
   OLD=''
 fi
 
