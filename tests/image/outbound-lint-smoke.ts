@@ -83,6 +83,7 @@ function createConfig(root: string): Config {
       systemPromptPath: join(root, "system_reply.md"),
       tokenLimit: 20_000,
       defaultAgentType: "opencode",
+      skillsDir: "/home/air/.agents/skills",
     },
     memory: {
       recentMessageLimit: 20,

@@ -172,19 +172,19 @@ check_outbound_lint() {
       "$root/chinese-traditional-conversion/assets"; do
       test "$(stat -c "%U:%G %a" "$dir")" = "root:root 755"
     done
-    if : > "$root/writing-style-guideline/scripts/lint.sh"; then
+    if ( : > "$root/writing-style-guideline/scripts/lint.sh" ) 2>/dev/null; then
       echo "overwriting a protected script unexpectedly succeeded" >&2
       exit 1
     fi
-    if : > "$root/chinese-traditional-conversion/assets/char_map.json"; then
+    if ( : > "$root/chinese-traditional-conversion/assets/char_map.json" ) 2>/dev/null; then
       echo "overwriting protected data unexpectedly succeeded" >&2
       exit 1
     fi
-    if rm -f "$root/chinese-traditional-conversion/assets/term_map.json"; then
+    if rm -f "$root/chinese-traditional-conversion/assets/term_map.json" 2>/dev/null; then
       echo "removing protected data unexpectedly succeeded" >&2
       exit 1
     fi
-    if mv "$root/chinese-traditional-conversion/assets" "$root/assets.bak"; then
+    if mv "$root/chinese-traditional-conversion/assets" "$root/assets.bak" 2>/dev/null; then
       echo "replacing a protected directory unexpectedly succeeded" >&2
       exit 1
     fi
