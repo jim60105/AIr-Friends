@@ -15,6 +15,9 @@
 #                   root-owned 0755 /opt/air, and cannot be removed/replaced
 #   skill-run       a built-in skill starts through its shebang, its trusted
 #                   config loads, and it fails on its own unreachable-API error
+#   outbound-lint   the protected built-ins are immutable for the runtime user,
+#                   reject each shipped checker through the real registry, and
+#                   remain installable by the native provisioning script
 #   in-image-tests  the image test subset passes: the native tokenizer, the real
 #                   FFI backend, sandbox-capability detection and the real OMP
 #                   native runtime (P0-9/P0-7), with acceptance mode ON so an
@@ -143,6 +146,77 @@ check_skill_run() {
   echo "ok skill-run"
 }
 
+check_outbound_lint() {
+  podman run --rm --user 12345:0 --cap-drop ALL --security-opt no-new-privileges \
+    -v "$repo_root/tests/image/outbound-lint-smoke.ts:/app/.outbound-lint-smoke.ts:ro,Z" \
+    -w /app "$final_image" sh -c '
+    set -eu
+    root=/opt/air/outbound-lint
+    for script in \
+      "$root/writing-style-guideline/scripts/lint.sh" \
+      "$root/chinese-content-writing-guideline/scripts/lint.sh" \
+      "$root/chinese-traditional-conversion/scripts/convert.py"; do
+      test "$(stat -c "%U:%G %a" "$script")" = "root:root 555"
+    done
+    for data in "$root"/chinese-traditional-conversion/assets/*.json; do
+      test "$(stat -c "%U:%G %a" "$data")" = "root:root 444"
+    done
+    for dir in \
+      "$root" \
+      "$root/writing-style-guideline" \
+      "$root/writing-style-guideline/scripts" \
+      "$root/chinese-content-writing-guideline" \
+      "$root/chinese-content-writing-guideline/scripts" \
+      "$root/chinese-traditional-conversion" \
+      "$root/chinese-traditional-conversion/scripts" \
+      "$root/chinese-traditional-conversion/assets"; do
+      test "$(stat -c "%U:%G %a" "$dir")" = "root:root 755"
+    done
+    if : > "$root/writing-style-guideline/scripts/lint.sh"; then
+      echo "overwriting a protected script unexpectedly succeeded" >&2
+      exit 1
+    fi
+    if : > "$root/chinese-traditional-conversion/assets/char_map.json"; then
+      echo "overwriting protected data unexpectedly succeeded" >&2
+      exit 1
+    fi
+    if rm -f "$root/chinese-traditional-conversion/assets/term_map.json"; then
+      echo "removing protected data unexpectedly succeeded" >&2
+      exit 1
+    fi
+    if mv "$root/chinese-traditional-conversion/assets" "$root/assets.bak"; then
+      echo "replacing a protected directory unexpectedly succeeded" >&2
+      exit 1
+    fi
+    bun --no-env-file /app/.outbound-lint-smoke.ts
+  ' || fail outbound-lint "the protected built-ins failed for UID 12345"
+
+  # Native provisioning on a disposable root container: remove the image copy,
+  # install from the release checkout, reinstall over the populated tree, and
+  # prove an incomplete preparation leaves the working tree untouched.
+  podman run --rm --user 0:0 --entrypoint sh \
+    -v "$repo_root:/source:ro,Z" \
+    -v "$repo_root/tests/image/outbound-lint-smoke.ts:/app/.outbound-lint-smoke.ts:ro,Z" \
+    "$final_image" -ec '
+    set -eu
+    mv /opt/air/outbound-lint /opt/air/outbound-lint.from-image
+    test ! -e /opt/air/outbound-lint
+    sh /source/scripts/install-outbound-lint.sh /source
+    test "$(stat -c "%U:%G %a" /opt/air/outbound-lint/chinese-traditional-conversion/scripts/convert.py)" = "root:root 555"
+    sh /source/scripts/install-outbound-lint.sh /source
+    mkdir -p /tmp/incomplete/skills
+    if sh /source/scripts/install-outbound-lint.sh /tmp/incomplete; then
+      echo "an incomplete release checkout unexpectedly installed" >&2
+      exit 1
+    fi
+    test -x /opt/air/outbound-lint/writing-style-guideline/scripts/lint.sh
+    exec setpriv --reuid 1000 --regid 0 --clear-groups --inh-caps=-all \
+      --bounding-set=-all --no-new-privs bun --no-env-file /app/.outbound-lint-smoke.ts
+  ' || fail outbound-lint "the native installer did not produce a working protected tree"
+
+  echo "ok outbound-lint"
+}
+
 check_in_image_tests() {
   podman_run -w /app \
     -v "$repo_root/tests:/app/tests:ro,Z" \
@@ -239,6 +313,7 @@ dispatch() {
     browser) check_browser ;;
     skill-config) check_skill_config ;;
     skill-run) check_skill_run ;;
+    outbound-lint) check_outbound_lint ;;
     in-image-tests) check_in_image_tests ;;
     seccomp-enosys) check_seccomp_enosys ;;
     *) usage ;;
@@ -246,12 +321,12 @@ dispatch() {
 }
 
 if [ -n "$only" ]; then
-  case " help tools browser skill-config skill-run in-image-tests seccomp-enosys " in
+  case " help tools browser skill-config skill-run outbound-lint in-image-tests seccomp-enosys " in
     *" $only "*) dispatch "$only" ;;
     *) echo "unknown check: $only" >&2; usage ;;
   esac
 else
-  for check in help tools browser skill-config skill-run in-image-tests seccomp-enosys; do
+  for check in help tools browser skill-config skill-run outbound-lint in-image-tests seccomp-enosys; do
     dispatch "$check"
   done
 fi

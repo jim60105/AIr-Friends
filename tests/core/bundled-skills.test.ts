@@ -96,6 +96,9 @@ function skillsTreeInstalls(containerfile: string): string[] {
       // before them is a flag in either form.
       const source = args[args.length - 2];
       const destination = args[args.length - 1];
+      // The protected outbound-lint installation copies individual checker
+      // files outside every skill root; it is not a second skill tree.
+      if (destination.startsWith("/opt/air/outbound-lint/")) continue;
       if (source.includes("skills") || destination.includes("skills")) {
         installs.push(destination);
       }
