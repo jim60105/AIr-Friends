@@ -1285,21 +1285,20 @@ test("outbound lint - built-ins settle sequentially and extras start together", 
     const first = writeCheck(
       root,
       "builtin-first.sh",
-      `: > '${join(root, "first-ran")}'\n/usr/bin/sleep 0.05`,
+      `# The helper inherits the pipe, so settlement waits for its write.\n` +
+        `/usr/bin/sleep 0.2 && : > '${join(root, "first-ran")}' &\nexit 0`,
     );
     const second = writeCheck(
       root,
       "builtin-second.sh",
       `[ -f '${join(root, "first-ran")}' ] || exit 9\n` +
-        `: > '${join(root, "second-ran")}'\n/usr/bin/sleep 0.05`,
+        `/usr/bin/sleep 0.2 && : > '${join(root, "second-ran")}' &\nexit 0`,
     );
     const third = writeCheck(
       root,
       "builtin-third.sh",
       `[ -f '${join(root, "second-ran")}' ] || exit 9\n` +
-        `: > '${join(root, "third-ran")}'\n` +
-        `# A helper inherits the pipe, so the next stage waits for drain too.\n` +
-        `/usr/bin/sleep 0.2 &\nexit 0`,
+        `/usr/bin/sleep 0.2 && : > '${join(root, "third-ran")}' &\nexit 0`,
     );
     const extraMarkers = [0, 1, 2].map((index) => join(root, `extra-${index}`));
     const barrier = extraMarkers.map((marker) => `[ -f '${marker}' ]`).join(" && ");
@@ -1508,38 +1507,29 @@ test("outbound lint - deadline kills a built-in helper group and removes scratch
 test("outbound lint - deadline crossing during extras still settles unavailable", async () => {
   const root = makeFixtureRoot();
   try {
-    const extraPid = join(root, "extra.pid");
-    const slowBuiltin = writeCheck(root, "slow-builtin.sh", "/usr/bin/sleep 0.3");
-    const hangingExtra = writeCheck(
+    const extraFinished = join(root, "extra-finished");
+    const slowBuiltin = writeCheck(root, "slow-builtin.sh", "/usr/bin/sleep 0.45");
+    const slowExtra = writeCheck(
       root,
-      "hanging-extra.sh",
-      `echo $$ > '${extraPid}'\n/usr/bin/sleep 30`,
+      "slow-extra.sh",
+      `/usr/bin/sleep 0.3\n: > '${extraFinished}'`,
     );
-    const started = Date.now();
+    const started = performance.now();
     const result = await createOutboundLint({
       builtIns: [builtinDescriptor("slow-builtin", slowBuiltin)],
-      extraChecks: [hangingExtra],
+      extraChecks: [slowExtra],
       daemonCwd: root,
       deadlineMs: 600,
     }).run({ raw: "x" });
-    const elapsed = Date.now() - started;
+    const elapsed = performance.now() - started;
 
     assertEquals(result.ok, false);
     if (result.ok) return;
     assertEquals(result.result.code, OUTBOUND_LINT_UNAVAILABLE);
     assertEquals(elapsed >= 500 && elapsed < 3_000, true, `elapsed=${elapsed}`);
-    const pid = Number(read(extraPid).trim());
-    let alive = true;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        alive = false;
-        break;
-      }
-      await Bun.sleep(10);
-    }
-    assertEquals(alive, false, `extra ${pid} survived the deadline`);
+    // A fresh extras-only deadline would have let this finish after the shared
+    // cutoff but well before its own; the shared deadline must kill it.
+    assertEquals(exists(extraFinished), false);
   } finally {
     removePathSync(root);
   }

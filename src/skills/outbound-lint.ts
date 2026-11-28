@@ -1034,7 +1034,7 @@ export function createOutboundLint(options: OutboundLintOptions): OutboundLint {
         if (state.done) return;
         // A delayed event loop can dispatch this close before the overdue
         // timer callback. The monotonic cutoff, not callback order, decides.
-        if (Date.now() >= deadlineAt) {
+        if (performance.now() >= deadlineAt) {
           expire();
           return;
         }
@@ -1050,7 +1050,7 @@ export function createOutboundLint(options: OutboundLintOptions): OutboundLint {
 
     function advance(): void {
       if (settled) return;
-      if (Date.now() >= deadlineAt) {
+      if (performance.now() >= deadlineAt) {
         expire();
         return;
       }
@@ -1063,7 +1063,7 @@ export function createOutboundLint(options: OutboundLintOptions): OutboundLint {
       if (!extrasStarted) {
         extrasStarted = true;
         for (const state of extraStates) {
-          if (Date.now() >= deadlineAt) {
+          if (performance.now() >= deadlineAt) {
             expire();
             return;
           }
@@ -1075,7 +1075,7 @@ export function createOutboundLint(options: OutboundLintOptions): OutboundLint {
 
     // ONE timer per run, armed immediately before the first launch so a
     // failed spawn plus a hanging peer still resolves within the deadline.
-    deadlineAt = Date.now() + deadlineMs;
+    deadlineAt = performance.now() + deadlineMs;
     deadline.timer = setTimeout(expire, deadlineMs);
     advance();
     return promise;
