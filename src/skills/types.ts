@@ -249,6 +249,8 @@ export interface SendReplyParams {
    * platform it is the authoritative source checked and delivered.
    */
   messageFilePath?: string;
+  /** Acknowledge contextual Traditional Chinese converter review findings. */
+  acceptReview?: boolean;
   attachments?: Array<{
     type: "image" | "file";
     url: string;

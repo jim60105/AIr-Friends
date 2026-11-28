@@ -50,7 +50,8 @@ const DIAGNOSTIC_LIMIT_BYTES = 4_096;
 /** Longest recognized-finding suffix retained per line before it is discarded. */
 const FINDING_SUFFIX_MAX_BYTES = 1_024;
 /** Hard ceiling for the complete serialized rejection line (status + LF included). */
-const RESULT_MAX_BYTES = 1_024;
+const RESULT_MAX_BYTES = 768;
+const CONVERTER_SUFFIX = "/chinese-traditional-conversion/scripts/convert.py";
 /** The transport status the CLI appends to a rejection; reserved in the budget. */
 const RESERVED_STATUS_CODE = 400;
 const MAX_CHECKER_LABEL_CHARS = 48;
@@ -77,7 +78,7 @@ export interface OutboundLint {
     workspaceTmpRoot: string;
     stagingRoot: string;
   }): Promise<OutboundLintRead>;
-  run(source: OutboundLintSource): Promise<OutboundLintRun>;
+  run(source: OutboundLintSource, acceptReview?: boolean): Promise<OutboundLintRun>;
 }
 
 function payloadFailure(): { failure: SkillResult } {
@@ -380,7 +381,20 @@ function remainingRawLines(state: CheckState, rendered: ReadonlySet<string>): st
       seen.add(key);
       if (line.length >= prefix.length && line.subarray(0, prefix.length).equals(prefix)) {
         const suffix = line.subarray(prefix.length).toString("utf8").replace(/\r$/, "");
-        if (rendered.has(stripAnsiSgr(suffix))) continue;
+        const clean = stripAnsiSgr(suffix);
+        if (rendered.has(clean)) continue;
+        const finding = line.length - prefix.length <= FINDING_SUFFIX_MAX_BYTES
+          ? parseFinding(clean)
+          : undefined;
+        if (finding !== undefined) {
+          lines.push(
+            `${finding.location} ${finding.rule}: ${finding.detail}${
+              finding.fix === undefined ? "" : ` (fix: ${finding.fix})`
+            }`,
+          );
+          continue;
+        }
+        if (/^\d+(?::\d+)?: WARN /.test(clean)) continue;
       }
       lines.push(line.toString("utf8"));
     }
@@ -638,7 +652,7 @@ export function createOutboundLint(
     }
   }
 
-  function runChecks(payloadPath: string): Promise<OutboundLintRun> {
+  function runChecks(payloadPath: string, acceptReview: boolean): Promise<OutboundLintRun> {
     const { promise, resolve } = Promise.withResolvers<OutboundLintRun>();
     const prefix = Buffer.from(`${payloadPath}:`, "utf8");
     const states: CheckState[] = configuredChecks.map((check) => ({
@@ -723,7 +737,11 @@ export function createOutboundLint(
     };
 
     for (const state of states) {
-      const args = extname(state.check) === ".py" ? ["--check", payloadPath] : [payloadPath];
+      const args = state.check.endsWith(CONVERTER_SUFFIX)
+        ? ["--check", "--lint-report", ...(acceptReview ? ["--accept-review"] : []), payloadPath]
+        : extname(state.check) === ".py"
+        ? ["--check", payloadPath]
+        : [payloadPath];
 
       let child: ChildProcess;
       try {
@@ -771,7 +789,7 @@ export function createOutboundLint(
     return promise;
   }
 
-  async function run(source: OutboundLintSource): Promise<OutboundLintRun> {
+  async function run(source: OutboundLintSource, acceptReview = false): Promise<OutboundLintRun> {
     let fallbackDir: string | undefined;
     let payloadPath: string;
 
@@ -784,7 +802,7 @@ export function createOutboundLint(
         payloadPath = source.path;
       }
 
-      return await runChecks(payloadPath);
+      return await runChecks(payloadPath, acceptReview);
     } catch {
       // Setup failure after mkdtemp still falls through the finally cleanup.
       return { ok: false, result: unavailableResult() };

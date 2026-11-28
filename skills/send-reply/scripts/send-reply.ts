@@ -38,6 +38,11 @@ async function main() {
   const argv = process.argv.slice(2);
   try {
     const { sessionId, apiUrl } = parseBaseArgs(argv);
+    const { values } = parseArgs({
+      args: argv,
+      options: { "accept-review": { type: "boolean" } },
+      strict: false,
+    });
 
     // Resolve the owning session + JWT ONCE, before the asynchronous payload read.
     const identity = snapshotSkillIdentity();
@@ -55,6 +60,7 @@ async function main() {
     const result = await callSkillApi(apiUrl, "send-reply", sessionId, {
       message: message?.content,
       messageFilePath: message?.path,
+      ...(values["accept-review"] === true ? { acceptReview: true } : {}),
     }, identity);
 
     outputResult(result);

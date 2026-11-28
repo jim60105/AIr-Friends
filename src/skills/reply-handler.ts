@@ -149,7 +149,7 @@ export class ReplyHandler {
           };
         }
         formattedMessage = unescapeNewlines(stripXmlTags(source.raw));
-        const lint = await this.outboundLint.run(source);
+        const lint = await this.outboundLint.run(source, params.acceptReview === true);
         if (!lint.ok) return lint.result;
       }
 

@@ -119,3 +119,8 @@ The deployment may run configured text checkers on your staged `reply.md` before
 | `SKILL_OUTBOUND_PAYLOAD_INVALID` | The staged path could not be used. Write the text under this session's staging directory, pass its absolute path, and invoke the skill again. |
 
 The uncertain-delivery and known-error-correction rules above still apply. A rejection is never an uncertain delivery.
+
+If the Traditional Chinese converter reports `review` findings, judge them in
+context and fix any actual errors in the same staged file. Once you have reviewed
+the remaining findings, add `--accept-review` to the retry. It acknowledges
+converter review items only; other checker errors still block delivery.

@@ -7,7 +7,7 @@
 import { assertEquals, assertFalse } from "@std/assert";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "bun:test";
 import { makeTempDirSync } from "../../src/utils/fs-compat.ts";
 import {
@@ -232,7 +232,7 @@ test("outbound lint - clips an opaque fallback to the serialized ceiling", async
       }),
       "utf8",
     ) + 1;
-    assertEquals(serialized <= 1024, true);
+    assertEquals(serialized <= 768, true);
   } finally {
     removePathSync(root);
   }
@@ -309,7 +309,7 @@ test("outbound lint - renders a compact pathless finding and ignores passing che
     assertEquals(data.diagnostic, "[reject.sh] L12:3 style/rule: bad spacing");
     assertEquals((data.diagnostic as string).includes(payload), false);
     assertEquals((data.diagnostic as string).includes("noise"), false);
-    assertEquals(serializedBytes(data) <= 1024, true);
+    assertEquals(serializedBytes(data) <= 768, true);
   } finally {
     removePathSync(root);
   }
@@ -336,7 +336,7 @@ test("outbound lint - preserves an explicit fix while clipping a long detail", a
     assertEquals(diagnostic.includes("(fix: replacement)"), true);
     assertEquals(diagnostic.includes(detail), false);
     assertEquals(data.truncated, true);
-    assertEquals(serializedBytes(data) <= 1024, true);
+    assertEquals(serializedBytes(data) <= 768, true);
   } finally {
     removePathSync(root);
   }
@@ -364,7 +364,7 @@ test("outbound lint - recognizes a finding after the raw capture is full", async
       true,
     );
     assertEquals(data.truncated, true);
-    assertEquals(serializedBytes(data) <= 1024, true);
+    assertEquals(serializedBytes(data) <= 768, true);
   } finally {
     removePathSync(root);
   }
@@ -951,9 +951,40 @@ test("outbound lint - reserves every primary header before detail", async () => 
     assertEquals(diagnostic.includes("[second.sh] L2:2 second/rule"), true);
     assertEquals(data.truncated, true);
     assertEquals(
-      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 768,
       true,
     );
+  } finally {
+    removePathSync(root);
+  }
+});
+
+test("outbound lint - converter review can be acknowledged without waiving hard findings", async () => {
+  const root = makeFixtureRoot();
+  try {
+    const payload = join(root, "reply.md");
+    const converter = resolve("skills/chinese-traditional-conversion/scripts/convert.py");
+    const style = writeCheck(root, "style.sh", `if /usr/bin/grep -q '—' "$1"; then exit 1; fi`);
+    const lint = createOutboundLint([converter, style], root);
+    const run = (raw: string, acceptReview = false) => {
+      fs.writeFileSync(payload, raw);
+      return lint.run({ raw, path: payload }, acceptReview);
+    };
+
+    const first = await run("這次補不了了");
+    if (first.ok) throw new Error("Expected a review rejection");
+    const data = first.result.data as Record<string, unknown>;
+    assertEquals(String(data.diagnostic).includes("--accept-review"), true);
+    assertEquals(String(data.diagnostic).includes(payload), false);
+    assertEquals(serializedBytes(data) <= 768, true);
+    assertEquals((await run("這次補不了了", true)).ok, true);
+    assertEquals((await run("這次補不了了 —", true)).ok, false);
+    const mixed = await run("這次補不了了，頭发", true);
+    if (mixed.ok) throw new Error("Expected a must-fix rejection");
+    const diagnostic = String((mixed.result.data as Record<string, unknown>).diagnostic);
+    assertEquals(diagnostic.includes("must-fix"), true);
+    assertEquals(diagnostic.includes("L1:") && !diagnostic.includes("--accept-review"), true);
+    assertEquals((await run("這次補不了了，`发`", true)).ok, false);
   } finally {
     removePathSync(root);
   }
@@ -992,7 +1023,7 @@ test("outbound lint - clips a control-byte fix without dropping a later header",
     assertEquals(diagnostic.includes(payload), false);
     assertEquals(data.truncated, true);
     assertEquals(
-      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 1_024,
+      Buffer.byteLength(`${JSON.stringify(result.result)}\n`, "utf8") <= 768,
       true,
     );
   } finally {
