@@ -66,6 +66,18 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 ```
 
+### 原生部署的內建出站檢查器
+
+原生服務在送出 Discord 與 Misskey 的回覆、編輯與檔案圖說前，會執行 `/opt/air/outbound-lint` 下的三個受保護內建檢查器。這個目錄不會由代理程式可寫入的技能樹提供，必須由部署者從相符版本的 release checkout 安裝。安裝腳本需要主機的 `bash`、`grep` 與 Python 3，並在服務停止時替換整個安裝目錄；準備不完整時會保留舊版。
+
+```bash
+sudo systemctl stop air-friends.service
+sudo sh scripts/install-outbound-lint.sh "$PWD"
+sudo systemctl restart air-friends.service
+```
+
+`"$PWD"` 必須是該版本的絕對路徑 checkout，腳本只把它當成唯讀來源，沒有其他目的路徑選項。沒有主機 root 的開發者請改跑庫存 rootless 容器，容器映像檔已內建相同安裝；不要在代理程式可寫入的 `/home/air/.agents/skills` 下自行補檔案。
+
 啟用並啟動服務。
 
 ```bash

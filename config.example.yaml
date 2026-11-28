@@ -457,18 +457,19 @@ skills:
     maxFilesPerInvocation: 10   # Max files per send-file invocation (default: 10, Discord attachment cap); override with env SKILL_SEND_FILE_MAX_FILES_PER_INVOCATION
     maxTotalSizeMb: 50          # Max aggregate file size per invocation in MB (default: 50); override with env SKILL_SEND_FILE_MAX_TOTAL_SIZE_MB
 
-  # Outbound message lint. Equivalent to the JSON array environment variable
+  # Outbound message lint extras. The three protected built-ins under
+  # /opt/air/outbound-lint always run before send-reply, edit-reply and
+  # send-file captions are delivered on Discord and Misskey; this list adds
+  # extra checkers only. Equivalent to the JSON array environment variable
   # AGENT_OUTBOUND_LINT_CHECKS and the Helm value outboundLintChecks; an
-  # environment override wins over this file. Ordered absolute checker paths;
-  # omit the section to disable only when no environment override is set.
-  # Checks run before send-reply, edit-reply and send-file captions are
-  # delivered on Discord and Misskey. `.py` checks receive `--check <path>`;
-  # every other extension receives `<path>`.
+  # environment override wins over this file. Ordered absolute extra paths.
+  # Extra `.py` checks receive `--check <path>`; an extra converter ending in
+  # /chinese-traditional-conversion/scripts/convert.py also receives
+  # `--lint-report`; every other extension receives `<path>`. The historical
+  # built-in spellings below are exact redundant entries and never run twice.
   # outboundLint:
   #   checks:
-  #     - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
-  #     - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
-  #     - /home/air/.agents/skills/chinese-traditional-conversion/scripts/convert.py
+  #     - /opt/checkers/extra-style.sh
 
 # ─── Web Dashboard ─────────────────────────────────────
 dashboard:

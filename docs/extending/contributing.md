@@ -46,6 +46,10 @@ CI 依序執行 `bun run fmt:check`、`bun run lint`、`bun run check` 與測試
 
 技能腳本以 shebang 載入 `/opt/air/skill-bunfig.toml` 這份空的唯讀設定，避免 Bun 從技能所在的工作目錄探索 `bunfig.toml`。容器映像檔已內建該檔案；本機驗證需以 root 執行 `sh scripts/install-skill-bunfig.sh`，非 root 主機請改在 rootless 容器中執行（腳本會印出完整指令）。
 
+### 受保護的出站檢查器
+
+出站訊息檢查的三個內建檢查器只從 `/opt/air/outbound-lint` 執行，代理程式可寫入的技能樹不是執行來源。原生部署請在服務停止時，從相符版本的 release checkout 以 root 執行 `sudo sh scripts/install-outbound-lint.sh "$PWD"`，再重新啟動服務；腳本需要主機的 `bash`、`grep` 與 Python 3。沒有主機 root 時，請改跑庫存 rootless 容器，映像檔已內建同一份安裝。詳見[部署模式指引](../admin/deployment-modes.md)。
+
 ### 匯入路徑別名規範
 
 專案在 `tsconfig.json` 中配置了路徑別名，請優先使用別名進行匯入。
