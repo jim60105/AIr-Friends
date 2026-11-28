@@ -414,6 +414,26 @@ COPY --link --chown=$UID:0 --chmod=775 skills/ /home/air/.agents/skills/
 # and external runtime installs publish into it, so no second, separately
 # staged skill root is installed anywhere.
 
+# Protected outbound-lint installation. These bytes come from the tracked
+# sources above, but the daemon executes them only from this root-owned path;
+# the agent-writable skill tree is never an authority. File modes are fixed in
+# the post-COPY directory step below, after every linked copy in this stage.
+COPY --link --chown=0:0 --chmod=0555 \
+    skills/writing-style-guideline/scripts/lint.sh \
+    /opt/air/outbound-lint/writing-style-guideline/scripts/lint.sh
+COPY --link --chown=0:0 --chmod=0555 \
+    skills/chinese-content-writing-guideline/scripts/lint.sh \
+    /opt/air/outbound-lint/chinese-content-writing-guideline/scripts/lint.sh
+COPY --link --chown=0:0 --chmod=0555 \
+    skills/chinese-traditional-conversion/scripts/convert.py \
+    /opt/air/outbound-lint/chinese-traditional-conversion/scripts/convert.py
+COPY --link --chown=0:0 --chmod=0444 \
+    skills/chinese-traditional-conversion/assets/char_map.json \
+    skills/chinese-traditional-conversion/assets/ambiguous_chars.json \
+    skills/chinese-traditional-conversion/assets/term_map.json \
+    skills/chinese-traditional-conversion/assets/naer_terms.json \
+    /opt/air/outbound-lint/chinese-traditional-conversion/assets/
+
 # Authored OMP mode settings and prompt artifact, installed at the stable
 # /opt/air/omp deployment paths under the project's ordinary $UID:0 + 775
 # convention (the same convention as agent-config/opencode.json). Directory
@@ -507,6 +527,21 @@ RUN install -d -m 775 -o $UID -g 0 /app && \
     # $UID-owned /opt/air would let it replace the trusted skill config. The
     # empty 0444 file is the skill shebang's `--config` target (design §4.4);
     # a missing file must stop the skill, so it ships in the image.
+    # The outbound-lint directories are root-owned 0755 with 0555 scripts and
+    # 0444 data, so the runtime user can read and execute but never replace a
+    # built-in or its containing directory.
+    install -d -m 755 -o 0 -g 0 /opt/air/outbound-lint \
+        /opt/air/outbound-lint/writing-style-guideline \
+        /opt/air/outbound-lint/writing-style-guideline/scripts \
+        /opt/air/outbound-lint/chinese-content-writing-guideline \
+        /opt/air/outbound-lint/chinese-content-writing-guideline/scripts \
+        /opt/air/outbound-lint/chinese-traditional-conversion \
+        /opt/air/outbound-lint/chinese-traditional-conversion/scripts \
+        /opt/air/outbound-lint/chinese-traditional-conversion/assets && \
+    chmod 555 /opt/air/outbound-lint/writing-style-guideline/scripts/lint.sh \
+        /opt/air/outbound-lint/chinese-content-writing-guideline/scripts/lint.sh \
+        /opt/air/outbound-lint/chinese-traditional-conversion/scripts/convert.py && \
+    chmod 444 /opt/air/outbound-lint/chinese-traditional-conversion/assets/*.json && \
     install -d -m 755 -o 0 -g 0 /opt /opt/air && \
     install -m 444 -o 0 -g 0 /dev/null /opt/air/skill-bunfig.toml
 

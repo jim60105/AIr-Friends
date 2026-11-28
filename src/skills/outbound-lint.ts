@@ -15,7 +15,7 @@
 // workspace, request or agent value reaches the environment or argv.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
@@ -43,6 +43,73 @@ export const OUTBOUND_PAYLOAD_INVALID_ERROR =
   "The outbound payload file could not be used; nothing was sent. Write the text " +
   "to a file under this session's staging directory and pass its absolute path, then call " +
   "this skill again.";
+
+/**
+ * Protected release installation. The daemon never executes built-ins from
+ * an agent-writable skill root, so this path is fixed rather than resolved
+ * from configuration, `HOME`, cwd, or `PATH`.
+ */
+export const OUTBOUND_LINT_PROTECTED_ROOT = "/opt/air/outbound-lint";
+/** Historical agent-facing spellings of the shipped checkers (extras only). */
+export const OUTBOUND_LINT_HISTORICAL_SKILLS_ROOT = "/home/air/.agents/skills";
+
+const BUILTIN_STYLE_SCRIPTS = [
+  {
+    label: "writing-style-guideline",
+    relative: "writing-style-guideline/scripts/lint.sh",
+  },
+  {
+    label: "chinese-content-writing-guideline",
+    relative: "chinese-content-writing-guideline/scripts/lint.sh",
+  },
+] as const;
+const BUILTIN_CONVERTER = {
+  label: "chinese-traditional-conversion",
+  relative: "chinese-traditional-conversion/scripts/convert.py",
+  assets: [
+    "chinese-traditional-conversion/assets/char_map.json",
+    "chinese-traditional-conversion/assets/ambiguous_chars.json",
+    "chinese-traditional-conversion/assets/term_map.json",
+    "chinese-traditional-conversion/assets/naer_terms.json",
+  ],
+} as const;
+
+/** Exact configurations that address a shipped checker as an extra. */
+export const OUTBOUND_LINT_RESERVED_EXTRAS: readonly string[] = Object.freeze([
+  ...BUILTIN_STYLE_SCRIPTS.map((script) =>
+    `${OUTBOUND_LINT_HISTORICAL_SKILLS_ROOT}/${script.relative}`
+  ),
+  `${OUTBOUND_LINT_HISTORICAL_SKILLS_ROOT}/${BUILTIN_CONVERTER.relative}`,
+  ...BUILTIN_STYLE_SCRIPTS.map((script) => `${OUTBOUND_LINT_PROTECTED_ROOT}/${script.relative}`),
+  `${OUTBOUND_LINT_PROTECTED_ROOT}/${BUILTIN_CONVERTER.relative}`,
+]);
+
+/** One built-in checker resolved from the protected installation. */
+export interface OutboundLintBuiltin {
+  /** Stable diagnostic label (never derived from a path). */
+  readonly label: string;
+  /** Absolute interpreter command. */
+  readonly command: string;
+  /** Argument builder for the staged path and reply-review acknowledgement. */
+  readonly args: (payloadPath: string, acceptReview: boolean) => string[];
+  /** Fixed supplied environment; the runner adds its private TMPDIR. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** Composition inputs for the outbound lint runner. */
+export interface OutboundLintOptions {
+  /**
+   * Ordered protected built-ins, or `null` when the protected installation is
+   * unavailable. `[]` is reserved for runner tests and custom-only fixtures.
+   */
+  readonly builtIns: readonly OutboundLintBuiltin[] | null;
+  /** Operator-supplied extras; exact shipped spellings are filtered out. */
+  readonly extraChecks: readonly string[];
+  /** Working directory captured at composition. */
+  readonly daemonCwd: string;
+  /** Runner-only deadline override for timing fixtures; production is 5,000 ms. */
+  readonly deadlineMs?: number;
+}
 
 const CHECK_DEADLINE_MS = 5_000;
 /** Bounded raw fallback capture per stream. */
@@ -142,7 +209,13 @@ interface CapturedStream {
 }
 
 interface CheckState {
-  check: string;
+  /** Stable diagnostic label. */
+  label: string;
+  stage: "builtin" | "extra";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  detached: boolean;
   done: boolean;
   unavailable: boolean;
   exitCode: number | undefined;
@@ -161,6 +234,140 @@ function createScanner(prefix: Buffer): LineScanner {
     suffix: [],
     suffixBytes: 0,
   };
+}
+
+export type ProtectedComponentKind = "directory" | "file" | "symlink" | "other";
+
+/** The only filesystem metadata the protected-package check may read. */
+export interface ProtectedComponentMeta {
+  readonly kind: ProtectedComponentKind;
+  readonly uid: number;
+  readonly mode: number;
+}
+
+/** Injectable filesystem seam so the walk is testable without root. */
+export interface ProtectedPackageFs {
+  lstat(path: string): ProtectedComponentMeta;
+  /** Throws when the requested access would fail. */
+  access(path: string, mode: number): void;
+  uid(): number | undefined;
+}
+
+/**
+ * A protected component is safe only when the non-root runtime cannot replace
+ * it: root-owned, the expected type (a symlink never matches), and no group or
+ * other write bit. Read/traverse access is checked separately by the walker.
+ */
+export function isSafeProtectedComponent(
+  meta: ProtectedComponentMeta,
+  expected: "directory" | "file",
+  runtimeUid: number | undefined,
+): boolean {
+  if (runtimeUid === undefined || !Number.isInteger(runtimeUid) || runtimeUid <= 0) {
+    return false;
+  }
+  if (meta.uid !== 0) return false;
+  if ((meta.mode & 0o022) !== 0) return false;
+  return meta.kind === expected;
+}
+
+const BUILTIN_ENV: Readonly<Record<string, string>> = Object.freeze({
+  PATH: "/usr/bin:/bin",
+});
+
+function protectedDirectories(): readonly string[] {
+  return [
+    "/",
+    "/opt",
+    "/opt/air",
+    OUTBOUND_LINT_PROTECTED_ROOT,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/writing-style-guideline`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/writing-style-guideline/scripts`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/chinese-content-writing-guideline`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/chinese-content-writing-guideline/scripts`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/chinese-traditional-conversion`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/chinese-traditional-conversion/scripts`,
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/chinese-traditional-conversion/assets`,
+  ];
+}
+
+function protectedFiles(): readonly string[] {
+  return [
+    ...BUILTIN_STYLE_SCRIPTS.map((script) => `${OUTBOUND_LINT_PROTECTED_ROOT}/${script.relative}`),
+    `${OUTBOUND_LINT_PROTECTED_ROOT}/${BUILTIN_CONVERTER.relative}`,
+    ...BUILTIN_CONVERTER.assets.map((asset) => `${OUTBOUND_LINT_PROTECTED_ROOT}/${asset}`),
+  ];
+}
+
+const NATIVE_PROTECTED_PACKAGE_FS: ProtectedPackageFs = {
+  lstat(path: string): ProtectedComponentMeta {
+    const stat = lstatSync(path);
+    return {
+      kind: stat.isSymbolicLink()
+        ? "symlink"
+        : stat.isDirectory()
+        ? "directory"
+        : stat.isFile()
+        ? "file"
+        : "other",
+      uid: stat.uid,
+      mode: stat.mode,
+    };
+  },
+  access(path: string, mode: number): void {
+    accessSync(path, mode);
+  },
+  uid(): number | undefined {
+    return typeof process.getuid === "function" ? process.getuid() : undefined;
+  },
+};
+
+/**
+ * Resolve the fixed protected built-in plan. Every ancestor is checked before
+ * its children, so a writable or redirected parent fails the whole plan. Any
+ * missing, redirected, writable, or unreadable component returns `null`, which
+ * composition records as an unavailable plan instead of aborting startup.
+ */
+export function resolveBuiltinOutboundLintChecks(
+  fs: ProtectedPackageFs = NATIVE_PROTECTED_PACKAGE_FS,
+): readonly OutboundLintBuiltin[] | null {
+  const runtimeUid = fs.uid();
+  try {
+    for (const directory of protectedDirectories()) {
+      if (!isSafeProtectedComponent(fs.lstat(directory), "directory", runtimeUid)) return null;
+      fs.access(directory, fsConstants.X_OK);
+    }
+    for (const file of protectedFiles()) {
+      if (!isSafeProtectedComponent(fs.lstat(file), "file", runtimeUid)) return null;
+      fs.access(file, fsConstants.R_OK);
+    }
+  } catch {
+    return null;
+  }
+
+  const styleCommand = (script: (typeof BUILTIN_STYLE_SCRIPTS)[number]): OutboundLintBuiltin => ({
+    label: script.label,
+    command: "/usr/bin/bash",
+    args: (payloadPath) => [`${OUTBOUND_LINT_PROTECTED_ROOT}/${script.relative}`, payloadPath],
+    env: BUILTIN_ENV,
+  });
+
+  return [
+    ...BUILTIN_STYLE_SCRIPTS.map(styleCommand),
+    {
+      label: BUILTIN_CONVERTER.label,
+      command: "/usr/bin/python3",
+      args: (payloadPath, acceptReview) => [
+        "-I",
+        `${OUTBOUND_LINT_PROTECTED_ROOT}/${BUILTIN_CONVERTER.relative}`,
+        "--check",
+        "--lint-report",
+        ...(acceptReview ? ["--accept-review"] : []),
+        payloadPath,
+      ],
+      env: BUILTIN_ENV,
+    },
+  ];
 }
 
 /** Clip `text` to at most `maxChars` code points, marking the cut. */
@@ -420,7 +627,7 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     RecognizedFinding & { readonly text: string; readonly state: CheckState }
   > = [];
   for (const state of rejecting) {
-    const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS);
+    const label = clipChars(state.label, MAX_CHECKER_LABEL_CHARS);
     if (label.clipped) lost = true;
     const text = state.stdout.scanner.findingText ?? state.stderr.scanner.findingText;
     if (text === undefined) continue;
@@ -440,7 +647,7 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
     for (const state of rejecting) {
       const rawLines = remainingRawLines(state, new Set());
       if (rawLines.length === 0) continue;
-      const label = clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text;
+      const label = clipChars(state.label, MAX_CHECKER_LABEL_CHARS).text;
       const header = `[${label}]`;
       if (fits([...lines, header].join("\n"))) lines.push(header);
       else {
@@ -534,7 +741,7 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
   for (const state of rejecting) {
     const rawLines = remainingRawLines(state, renderedByState.get(state) ?? new Set());
     if (rawLines.length === 0) continue;
-    const label = `[${clipChars(basename(state.check), MAX_CHECKER_LABEL_CHARS).text}]`;
+    const label = `[${clipChars(state.label, MAX_CHECKER_LABEL_CHARS).text}]`;
     const first = rawLines[0];
     let firstLine: string | undefined;
     if (fits([...lines, label, first].join("\n"))) {
@@ -569,11 +776,13 @@ function buildDiagnostic(states: readonly CheckState[], exitCode: number): Diagn
   return { diagnostic: lines.join("\n"), truncated: lost };
 }
 
-export function createOutboundLint(
-  checks: readonly string[],
-  daemonCwd: string,
-): OutboundLint {
-  const configuredChecks = [...checks];
+export function createOutboundLint(options: OutboundLintOptions): OutboundLint {
+  const builtIns = options.builtIns === null ? null : [...options.builtIns];
+  const extraChecks = options.extraChecks.filter(
+    (check) => !OUTBOUND_LINT_RESERVED_EXTRAS.includes(check),
+  );
+  const daemonCwd = options.daemonCwd;
+  const deadlineMs = options.deadlineMs ?? CHECK_DEADLINE_MS;
 
   async function readSource(input: {
     text: string;
@@ -640,7 +849,16 @@ export function createOutboundLint(
       if (bytesRead > OUTBOUND_PAYLOAD_MAX_BYTES) {
         return payloadFailure();
       }
-      return { raw: buffer.subarray(0, bytesRead).toString("utf8"), path: realFile };
+      // The converter reads strict UTF-8 and can silently skip a malformed
+      // file with a zero exit, so the runner rejects it before any launch.
+      const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      let raw: string;
+      try {
+        raw = decoder.decode(buffer.subarray(0, bytesRead));
+      } catch {
+        return payloadFailure();
+      }
+      return { raw, path: realFile };
     } catch {
       return payloadFailure();
     } finally {
@@ -652,21 +870,59 @@ export function createOutboundLint(
     }
   }
 
-  function runChecks(payloadPath: string, acceptReview: boolean): Promise<OutboundLintRun> {
+  function runChecks(
+    payloadPath: string,
+    acceptReview: boolean,
+    scratchDir: string | undefined,
+  ): Promise<OutboundLintRun> {
     const { promise, resolve } = Promise.withResolvers<OutboundLintRun>();
     const prefix = Buffer.from(`${payloadPath}:`, "utf8");
-    const states: CheckState[] = configuredChecks.map((check) => ({
-      check,
+    if (builtIns === null) {
+      resolve({ ok: false, result: unavailableResult() });
+      return promise;
+    }
+
+    const builtInEnv = (builtin: OutboundLintBuiltin): Record<string, string> => ({
+      ...builtin.env,
+      ...(scratchDir === undefined ? {} : { TMPDIR: scratchDir }),
+    });
+    const builtInStates: CheckState[] = builtIns.map((builtin) => ({
+      label: builtin.label,
+      stage: "builtin",
+      command: builtin.command,
+      args: builtin.args(payloadPath, acceptReview),
+      env: builtInEnv(builtin),
+      detached: process.platform === "linux",
       done: false,
       unavailable: false,
       exitCode: undefined,
       stdout: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
       stderr: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
     }));
+    const extraStates: CheckState[] = extraChecks.map((check) => ({
+      label: basename(check),
+      stage: "extra",
+      command: check,
+      args: check.endsWith(CONVERTER_SUFFIX)
+        ? ["--check", "--lint-report", ...(acceptReview ? ["--accept-review"] : []), payloadPath]
+        : extname(check) === ".py"
+        ? ["--check", payloadPath]
+        : [payloadPath],
+      env: {},
+      detached: false,
+      done: false,
+      unavailable: false,
+      exitCode: undefined,
+      stdout: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
+      stderr: { chunks: [], retainedBytes: 0, dropped: false, scanner: createScanner(prefix) },
+    }));
+    const states: readonly CheckState[] = [...builtInStates, ...extraStates];
 
     let settled = false;
+    let cursor = 0;
+    let extrasStarted = false;
     const deadline: { timer?: ReturnType<typeof setTimeout> } = {};
-    const deadlineAt = Date.now() + CHECK_DEADLINE_MS;
+    let deadlineAt = 0;
 
     const aggregate = (): OutboundLintRun => {
       if (states.some((state) => state.unavailable)) {
@@ -698,62 +954,67 @@ export function createOutboundLint(
       resolve(result);
     };
 
+    const killState = (state: CheckState): void => {
+      const child = state.child;
+      if (child === undefined) return;
+      try {
+        if (state.detached && child.pid !== undefined && process.platform === "linux") {
+          // A Bash helper can outlive its leader and keep a pipe open, so the
+          // whole built-in process group must be signalled.
+          process.kill(-child.pid, "SIGKILL");
+        } else {
+          child.kill("SIGKILL");
+        }
+      } catch {
+        // A missing group or already-exited child cannot change settlement.
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+
+    const expire = (): void => {
+      if (settled) return;
+      for (const state of states) {
+        if (state.done) continue;
+        state.done = true;
+        state.unavailable = true;
+        killState(state);
+      }
+      finish({ ok: false, result: unavailableResult() });
+    };
+
     const maybeFinish = (): void => {
       if (states.every((state) => state.done)) {
         finish(aggregate());
       }
     };
 
-    // ONE timer per run, armed BEFORE launching so a failed spawn plus a
-    // hanging peer still resolves within the deadline.
-    deadline.timer = setTimeout(() => {
-      for (const state of states) {
-        if (state.done) continue;
-        state.done = true;
-        state.unavailable = true;
-        try {
-          state.child?.kill("SIGKILL");
-        } catch {
-          // Best effort: settlement must not depend on the kill.
-        }
-        state.child?.stdout?.destroy();
-        state.child?.stderr?.destroy();
-      }
-      finish({ ok: false, result: unavailableResult() });
-    }, CHECK_DEADLINE_MS);
+    const afterSettle = (state: CheckState): void => {
+      if (state.stage === "builtin") advance();
+      else maybeFinish();
+    };
 
     const settleUnavailable = (state: CheckState): void => {
       if (state.done) return;
       state.done = true;
       state.unavailable = true;
-      try {
-        state.child?.kill("SIGKILL");
-      } catch {
-        // Best effort.
-      }
-      state.child?.stdout?.destroy();
-      state.child?.stderr?.destroy();
-      maybeFinish();
+      killState(state);
+      afterSettle(state);
     };
 
-    for (const state of states) {
-      const args = state.check.endsWith(CONVERTER_SUFFIX)
-        ? ["--check", "--lint-report", ...(acceptReview ? ["--accept-review"] : []), payloadPath]
-        : extname(state.check) === ".py"
-        ? ["--check", payloadPath]
-        : [payloadPath];
-
+    function launch(state: CheckState): void {
       let child: ChildProcess;
       try {
-        child = spawn(state.check, args, {
+        child = spawn(state.command, state.args, {
           cwd: daemonCwd,
-          env: {},
+          env: state.env,
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
+          detached: state.detached,
         });
       } catch {
         settleUnavailable(state);
-        continue;
+        return;
       }
       state.child = child;
 
@@ -773,8 +1034,8 @@ export function createOutboundLint(
         if (state.done) return;
         // A delayed event loop can dispatch this close before the overdue
         // timer callback. The monotonic cutoff, not callback order, decides.
-        if (Date.now() >= deadlineAt) {
-          settleUnavailable(state);
+        if (performance.now() >= deadlineAt) {
+          expire();
           return;
         }
         if (signal !== null || typeof code !== "number") {
@@ -783,33 +1044,72 @@ export function createOutboundLint(
         }
         state.done = true;
         state.exitCode = code;
-        maybeFinish();
+        afterSettle(state);
       });
     }
+
+    function advance(): void {
+      if (settled) return;
+      if (performance.now() >= deadlineAt) {
+        expire();
+        return;
+      }
+      if (cursor < builtInStates.length) {
+        const state = builtInStates[cursor];
+        cursor += 1;
+        launch(state);
+        return;
+      }
+      if (!extrasStarted) {
+        extrasStarted = true;
+        for (const state of extraStates) {
+          if (performance.now() >= deadlineAt) {
+            expire();
+            return;
+          }
+          launch(state);
+        }
+      }
+      maybeFinish();
+    }
+
+    // ONE timer per run, armed immediately before the first launch so a
+    // failed spawn plus a hanging peer still resolves within the deadline.
+    deadlineAt = performance.now() + deadlineMs;
+    deadline.timer = setTimeout(expire, deadlineMs);
+    advance();
     return promise;
   }
 
   async function run(source: OutboundLintSource, acceptReview = false): Promise<OutboundLintRun> {
-    let fallbackDir: string | undefined;
+    if (builtIns === null) {
+      return { ok: false, result: unavailableResult() };
+    }
+
+    let scratchDir: string | undefined;
     let payloadPath: string;
 
     try {
+      const needsScratch = builtIns.length > 0 || source.path === undefined;
+      if (needsScratch) {
+        scratchDir = await fsp.mkdtemp(join(tmpdir(), "air-outbound-lint-"));
+        await fsp.chmod(scratchDir, 0o700);
+      }
       if (source.path === undefined) {
-        fallbackDir = await fsp.mkdtemp(join(tmpdir(), "air-outbound-lint-"));
-        payloadPath = join(fallbackDir, "payload.md");
+        payloadPath = join(scratchDir!, "payload.md");
         await fsp.writeFile(payloadPath, source.raw, { mode: 0o600, encoding: "utf8" });
       } else {
         payloadPath = source.path;
       }
 
-      return await runChecks(payloadPath, acceptReview);
+      return await runChecks(payloadPath, acceptReview, scratchDir);
     } catch {
       // Setup failure after mkdtemp still falls through the finally cleanup.
       return { ok: false, result: unavailableResult() };
     } finally {
-      if (fallbackDir !== undefined) {
+      if (scratchDir !== undefined) {
         try {
-          await fsp.rm(fallbackDir, { recursive: true, force: true });
+          await fsp.rm(scratchDir, { recursive: true, force: true });
         } catch {
           // Cleanup failure cannot replace the settled result.
         }

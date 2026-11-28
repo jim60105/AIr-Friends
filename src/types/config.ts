@@ -985,13 +985,13 @@ export interface SkillsConfig {
 /**
  * Outbound message lint configuration.
  *
- * The ordered checks list comes from YAML or from the JSON-array environment
- * variable `AGENT_OUTBOUND_LINT_CHECKS`; the environment override wins.
- * Omitting the section (or its `checks` key) disables linting when no override
- * is set.
+ * The ordered list comes from YAML or from the JSON-array environment variable
+ * `AGENT_OUTBOUND_LINT_CHECKS`; the environment override wins. These entries
+ * are extras only: the protected built-ins always run, and omitting the
+ * section (or its `checks` key) leaves only those built-ins active.
  */
 export interface OutboundLintConfig {
-  /** Ordered absolute checker paths. Omitted disables outbound linting. */
+  /** Ordered absolute extra checker paths. Built-ins are always active. */
   checks?: string[];
 }
 

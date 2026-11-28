@@ -1800,7 +1800,9 @@ test("ReplyHandler - the checker receives exactly the bytes the adapter delivers
     const raw = "第一行 <b>bold</b> \\n second $0.5\n第三行";
     fs.writeFileSync(payload, raw);
     const delivered: string[] = [];
-    const handler = new ReplyHandler(createOutboundLint([check], checkRoot));
+    const handler = new ReplyHandler(
+      createOutboundLint({ builtIns: [], extraChecks: [check], daemonCwd: checkRoot }),
+    );
 
     const result = await handler.handleSendReply(
       { message: "stale posted text", messageFilePath: payload },
@@ -1827,7 +1829,9 @@ test("ReplyHandler - edit-reply checker sees the staged bytes and delivery uses 
     const payload = join(workspace.tmpPath, "reply.md");
     fs.writeFileSync(payload, "staged edit $0");
     const edits: string[] = [];
-    const handler = new ReplyHandler(createOutboundLint([check], checkRoot));
+    const handler = new ReplyHandler(
+      createOutboundLint({ builtIns: [], extraChecks: [check], daemonCwd: checkRoot }),
+    );
 
     // edit-reply requires a prior reply in this workspace/channel.
     await handler.handleSendReply(

@@ -102,9 +102,10 @@ env:
   # (default: skills; relative values anchor at the deployment working directory).
   AGENT_SKILLS_DIR: '/home/air/.agents/skills'
   #
-  # Outbound message lint: prefer the top-level outboundLintChecks list below.
-  # Do not set AGENT_OUTBOUND_LINT_CHECKS here as well; the chart rejects using
-  # both channels at once.
+  # Outbound message lint extras: prefer the top-level outboundLintChecks list
+  # below. The three protected built-ins always run; this channel selects extra
+  # checkers only. Do not set AGENT_OUTBOUND_LINT_CHECKS here as well; the chart
+  # rejects using both channels at once.
   #
   # OMP native discovery is authored SEPARATELY from AGENT_SKILLS_DIR: the native OMP
   # settings YAML declares the agent's own skill root in `skills.customDirectories`,
@@ -332,21 +333,21 @@ agentExternalSkills: []
   # - repo: "jim60105/copilot-prompt"
   #   skill: "create-blog-post"
 
-# -- Outbound message lint checkers (native YAML list, rendered as the JSON
-# environment variable AGENT_OUTBOUND_LINT_CHECKS). When non-empty it overrides
-# any skills.outboundLint.checks in a mounted config file. The stock image
-# already ships the three skill checkers below; any other checker executable
-# must exist in the container (install it with agentExternalSkills into
-# AGENT_SKILLS_DIR, default /home/air/.agents/skills, or bake it into a derived
-# image). Prefer a read-only location — the skill root is agent-writable, so a
-# checker stored there can be modified by the agent it polices. Every entry
-# must be an absolute path. Do not also set env.AGENT_OUTBOUND_LINT_CHECKS:
-# the chart rejects both.
+# -- Extra outbound message lint checkers (native YAML list, rendered as the
+# JSON environment variable AGENT_OUTBOUND_LINT_CHECKS). The three protected
+# built-ins under /opt/air/outbound-lint always run; this list selects extras
+# only. When non-empty it overrides any skills.outboundLint.checks in a mounted
+# config file. An extra executable must exist in the container (install it with
+# agentExternalSkills into AGENT_SKILLS_DIR, default /home/air/.agents/skills,
+# or bake it into a derived image). Prefer a read-only location — the skill
+# root is agent-writable, so a checker stored there can be modified by the
+# agent it polices. Every entry must be an absolute path. Entries naming the
+# shipped checkers at their historical or protected spellings are redundant and
+# run only once, as the built-ins. Do not also set
+# env.AGENT_OUTBOUND_LINT_CHECKS: the chart rejects both.
 outboundLintChecks: []
   # Example:
-  # - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
-  # - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
-  # - /home/air/.agents/skills/chinese-traditional-conversion/scripts/convert.py
+  # - /opt/checkers/extra-style.sh
 
 # -- Skill Auto-Approve List (native YAML, easier than comma-separated env var).
 # When agentAutoApproveSkills is non-empty, it takes precedence over

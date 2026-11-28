@@ -3368,7 +3368,7 @@ async function captureOutboundLoadError(dir: string): Promise<ConfigError> {
   throw new Error("expected loadConfig to stop with a ConfigError");
 }
 
-test("outbound lint - omitted section and omitted checks are disabled", async () => {
+test("outbound lint - omitted section and omitted checks leave only built-ins", async () => {
   await withEnv("AGENT_OUTBOUND_LINT_CHECKS", undefined, async () => {
     await withTestConfig(outboundBaseConfig, async (dir) => {
       assertEquals((await loadConfig(dir)).skills?.outboundLint, undefined);

@@ -4,6 +4,7 @@ import { assertEquals, assertExists, assertStringIncludes } from "@std/assert";
 import { join } from "node:path";
 import { AgentCore } from "@core/agent-core.ts";
 import type { SkillContext } from "@skills/types.ts";
+import { createOutboundLint, OUTBOUND_LINT_RESERVED_EXTRAS } from "@skills/outbound-lint.ts";
 import type { Config } from "../../src/types/config.ts";
 import type { NormalizedEvent, PlatformMessage } from "../../src/types/events.ts";
 import type { PlatformAdapter } from "@platforms/platform-adapter.ts";
@@ -447,6 +448,91 @@ test("AgentCore - accepts an outbound lint check list without sorting it", async
     const disabled = new AgentCore(withoutChecks);
     assertExists(disabled);
     await disabled.shutdown();
+  } finally {
+    await fsp.rm(tempDir, { recursive: true });
+  }
+});
+
+test("AgentCore - the default gate rejects an invalid staged Discord draft before delivery", async () => {
+  const tempDir = await makeTempDir();
+  try {
+    await fsp.mkdir(`${tempDir}/prompts`, { recursive: true });
+    await fsp.writeFile(`${tempDir}/prompts/system_reply.md`, "You are a helpful assistant.");
+
+    const config = createTestConfig(tempDir, "all", []);
+    const agentCore = new AgentCore(config);
+    const adapter = new MockPlatformAdapter();
+    agentCore.registerPlatform(adapter as unknown as PlatformAdapter);
+
+    const workspace = await agentCore.getWorkspaceManager().getOrCreateWorkspace({
+      platform: "discord",
+      channelId: "test_channel",
+      userId: "test_user",
+      messageId: "lint-message",
+      isDm: false,
+      guildId: "test_guild",
+      content: "hello",
+      timestamp: new Date(),
+    });
+    await fsp.mkdir(workspace.tmpPath, { recursive: true });
+    const payload = join(workspace.tmpPath, "invalid.md");
+    await fsp.writeFile(payload, Buffer.from([0xff, 0xfe]));
+
+    const context: SkillContext = {
+      workspace,
+      platformAdapter: adapter as unknown as PlatformAdapter,
+      channelId: "test_channel",
+      userId: "test_user",
+    };
+    const result = await agentCore.getSkillRegistry().executeSkill(
+      "send-reply",
+      { message: "posted text", messageFilePath: payload },
+      context,
+    );
+
+    assertEquals(result.success, false);
+    assertEquals(result.code, "SKILL_OUTBOUND_PAYLOAD_INVALID");
+    assertEquals(adapter.sentReplies.length, 0);
+    await agentCore.shutdown();
+  } finally {
+    await fsp.rm(tempDir, { recursive: true });
+  }
+});
+
+test("AgentCore - only non-reserved extras launch, in configured order", async () => {
+  const tempDir = await makeTempDir();
+  try {
+    const first = join(tempDir, "custom-a.sh");
+    const second = join(tempDir, "custom-b.sh");
+    await fsp.writeFile(
+      first,
+      `#!/bin/sh\n: > '${join(tempDir, "a-ran")}'\n`,
+      { mode: 0o755 },
+    );
+    await fsp.writeFile(
+      second,
+      `#!/bin/sh\n: > '${join(tempDir, "b-ran")}'\n`,
+      { mode: 0o755 },
+    );
+    const extraChecks = [
+      OUTBOUND_LINT_RESERVED_EXTRAS[0],
+      first,
+      OUTBOUND_LINT_RESERVED_EXTRAS[3],
+      OUTBOUND_LINT_RESERVED_EXTRAS[0],
+      second,
+      OUTBOUND_LINT_RESERVED_EXTRAS[5],
+      OUTBOUND_LINT_RESERVED_EXTRAS[2],
+    ];
+    const result = await createOutboundLint({
+      builtIns: [],
+      extraChecks,
+      daemonCwd: tempDir,
+      deadlineMs: 2_000,
+    }).run({ raw: "x" });
+
+    assertEquals(result.ok, true);
+    assertEquals(fs.existsSync(join(tempDir, "a-ran")), true);
+    assertEquals(fs.existsSync(join(tempDir, "b-ran")), true);
   } finally {
     await fsp.rm(tempDir, { recursive: true });
   }

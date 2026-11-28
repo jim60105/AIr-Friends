@@ -1037,7 +1037,7 @@ async function createNativeLintFixture(): Promise<
     { mode: 0o755 },
   );
   return {
-    lint: createOutboundLint([passing, rejecting], root),
+    lint: createOutboundLint({ builtIns: [], extraChecks: [passing, rejecting], daemonCwd: root }),
     cleanup: async () => {
       await fsp.rm(root, { recursive: true }).catch(() => {});
     },

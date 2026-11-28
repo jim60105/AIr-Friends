@@ -1743,7 +1743,7 @@ Each built-in skill script SHALL parse existing operational flags to the same va
 
 ### Requirement: Covered Delivery Payload File
 
-On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` SHALL use the agent-supplied payload file as the checked and delivered source. The server MUST validate it as an absolute, readable regular file within `{workspace}/tmp/{sessionId}` (symlink-aware) under the payload size cap before any checker runs, and read it once.
+On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` captions SHALL use the staged payload file as their checked and delivered source. The server SHALL read it once and validate path containment, regular-file type, size, readability, and UTF-8 before checking. Text-only API calls SHALL use a private temporary payload for lint.
 
 #### Scenario: Staged file is the single source
 
@@ -1751,12 +1751,12 @@ On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` SHALL use th
 - **WHEN** the handler reaches its delivery boundary
 - **THEN** it SHALL require the staging directory itself to resolve inside the workspace `tmp/` root, then open the file once through that resolved path and validate regular-file type and the size cap on that descriptor
 - **AND** it SHALL normalize the bytes read from that descriptor with `unescapeNewlines(stripXmlTags(...))`
-- **AND** the checkers SHALL receive that same absolute file path
+- **AND** both checker stages SHALL receive that same absolute file path
 - **AND** the platform adapter SHALL receive the normalized text from that buffer
 
 #### Scenario: Invalid payload path is refused before any checker
 
-- **WHEN** the supplied path is relative, outside the session staging directory, escapes it through a symlink, is not a regular file, is unreadable, or exceeds the payload size cap
+- **WHEN** the supplied path is relative, outside the session staging directory, escapes it through a symlink, is not a regular file, is unreadable, exceeds the payload size cap, or names a draft with invalid UTF-8
 - **THEN** the skill SHALL return `SKILL_OUTBOUND_PAYLOAD_INVALID` without running a checker or touching the platform
 - **AND** the error SHALL instruct the agent to write the payload under the session staging directory and pass its absolute path
 
@@ -1765,20 +1765,21 @@ On Discord and Misskey, `send-reply`, `edit-reply`, and `send-file` SHALL use th
 - **GIVEN** a covered invocation whose posted text differs from its staged file
 - **WHEN** the handler resolves the source
 - **THEN** it SHALL check and deliver the file's normalized text
-- **AND** a blank authoritative reply or edit draft SHALL be rejected by the existing empty-message rule, not by a checker
+- **AND** a blank authoritative reply or edit draft SHALL be rejected by the existing empty-message rule without running a checker
 
 #### Scenario: Text-only API caller uses a private fallback file
 
-- **GIVEN** a covered invocation with no payload path parameter
-- **WHEN** linting is enabled
-- **THEN** the runner SHALL write the posted text to a private temporary `.md` file in a `0700` directory with `0600` permissions, check that file, and delete the directory in `finally`
+- **GIVEN** a covered invocation with no payload path parameter and an available protected package
+- **WHEN** the handler reaches the lint gate
+- **THEN** the runner SHALL write the posted text to a private temporary `.md` file in a `0700` directory with `0600` permissions
+- **AND** every launched checker SHALL receive that one path, including when no extras are configured
+- **AND** the runner SHALL remove the directory after settlement
 
 #### Scenario: Checked bytes and delivered bytes agree for plain text
 
-- **GIVEN** an agent stages plain text with no XML-like tags and no literal `\n` escapes
+- **GIVEN** an agent stages plain text with no XML-like tags and no literal `\n` escapes and leaves the file unchanged during the request
 - **WHEN** the checkers read the staged file and the platform receives the normalized buffer
 - **THEN** both SHALL be byte-identical
-- **AND** a test SHALL pin that consequence, without asserting documentation wording
 
 #### Scenario: Out-of-scope operations ignore payload paths
 
@@ -1821,55 +1822,77 @@ The three covered skill scripts SHALL post the resolved payload path as `message
 
 ### Requirement: Outbound Check Execution
 
-Each configured check SHALL run concurrently without a shell, with an empty environment, the daemon working directory captured once, and one 5,000 ms deadline covering process and drain. `.py` checks receive `--check <payloadPath>`; every other check receives `<payloadPath>`; no check receives stdin.
+For each covered lint run, the daemon SHALL settle the fixed built-ins sequentially before launching the concurrent extras stage. Both stages SHALL share one 5,000 ms process-and-drain deadline and use the captured daemon working directory, direct process launch, and ignored stdin.
 
-#### Scenario: Argument convention is deterministic by extension
+#### Scenario: Built-ins run in fixed order without extras
 
-- **WHEN** a check path ends in `.py`
-- **THEN** it SHALL be spawned with exactly `["--check", payloadPath]`
-- **WHEN** a check path ends in `.sh`, `.bash`, or any other extension
-- **THEN** it SHALL be spawned with exactly `[payloadPath]`
-
-#### Scenario: Isolated execution context
-
-- **WHEN** checks are spawned
-- **THEN** they SHALL use `shell: false`, `env: {}`, stdin ignored, and the daemon working directory captured once at composition
-- **AND** no request, session, workspace, or agent value SHALL reach the environment or argument vector
+- **GIVEN** no outbound lint extras are configured
+- **WHEN** a covered delivery reaches the lint gate and the protected package is available
+- **THEN** the daemon SHALL start the writing style, Chinese content writing, and Traditional Chinese conversion checks in that order, each after the preceding check settles
 
 #### Scenario: All checks start together and report in configured order
 
-- **GIVEN** three configured checks
-- **WHEN** a payload is checked
-- **THEN** all three SHALL be started before any is awaited
-- **AND** a rejection SHALL report the exit code of the first failing check in configured order
+- **GIVEN** extras are configured and the last built-in is still running or draining output
+- **WHEN** the runner schedules checks before the deadline
+- **THEN** no extra SHALL start until the last built-in settles
+- **AND** all checks in the extras stage SHALL start together before any extra is awaited
+- **AND** extras SHALL report in effective configuration order within each diagnostic priority
+- **AND** a completed numeric rejection SHALL NOT skip a later check while time remains
+
+#### Scenario: Argument convention is deterministic by extension
+
+- **WHEN** the built-ins run
+- **THEN** each style script SHALL receive only the staged path and the converter SHALL receive `--check --lint-report`, the staged path, and `--accept-review` only for an acknowledged `send-reply`
+- **WHEN** extras run
+- **THEN** a `.py` extra SHALL receive `--check` and the staged path, and other extras SHALL receive only that path
+- **AND** an extra with the shipped converter suffix SHALL also receive `--lint-report` and the existing reply-only acknowledgement flag when applicable
+
+#### Scenario: Isolated execution context
+
+- **WHEN** either stage spawns a check
+- **THEN** it SHALL use the daemon working directory captured at composition
+- **AND** the built-ins SHALL receive only a fixed OS tool search path and a runner-created private scratch path in their supplied environment
+- **AND** extras SHALL keep an empty supplied environment
+- **AND** no stage SHALL use a shell command string or supply stdin
+- **AND** no request, session, workspace, or agent value other than the staged path and supported review flag SHALL be added to argv
+- **AND** the runner SHALL NOT forward agent or request environment values
 
 #### Scenario: Deadline kills remaining checks
 
-- **WHEN** the 5,000 ms deadline expires with a check still running or its output not drained
-- **THEN** the runner SHALL send `SIGKILL` to each still-running check, destroy the pipes, and settle without waiting for `close`
+- **WHEN** the shared deadline expires with a check running or its output undrained, or before another check starts
+- **THEN** the runner SHALL stop launching checks, send `SIGKILL` to unfinished extras and unfinished built-in process groups, destroy their pipes, and settle without waiting for `close`
 - **AND** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE`
+- **AND** the runner SHALL remove the built-in scratch directory even if a helper was still draining output at the deadline
 
 #### Scenario: A spawn failure is not a pass
 
-- **WHEN** a configured check cannot be spawned, exits by signal, or its streams fail
+- **WHEN** a check cannot be spawned, exits by signal, or its streams fail
 - **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE`
 - **AND** another check exiting zero SHALL NOT turn the result into a pass
 
 ### Requirement: Outbound Check Result And Diagnostics
 
-Delivery SHALL proceed only when every configured check exits 0. Any numeric nonzero exit SHALL return `SKILL_OUTBOUND_LINT_REJECTED`. Launch failure, signal, fatal I/O, or deadline SHALL return `SKILL_OUTBOUND_LINT_UNAVAILABLE`, taking precedence over rejection. Checker output SHALL affect diagnostics only; the typed rejection SHALL prioritize recognized blocking findings within its budget.
+Delivery SHALL proceed only when all required checks exit zero. Numeric nonzero exits SHALL reject, with the first failure in built-in then extras order supplying the exit code. Launch failure, signal, runner setup or stream I/O failure, or deadline SHALL produce unavailable and take precedence. Checker output SHALL affect diagnostics only.
 
 #### Scenario: Every check passes
 
-- **WHEN** every configured check exits 0 before the deadline with its output drained, even if a check prints an error
+- **WHEN** every check exits zero before the deadline with its output drained, even if a check prints an error
 - **THEN** delivery SHALL proceed with the normalized text
 - **AND** checker output SHALL NOT alter the delivered text
+
+#### Scenario: Converter is read-only and keeps its acknowledgement scope
+
+- **GIVEN** the staged Markdown raises only unsettled converter review findings and the other checks pass
+- **WHEN** `send-reply` is called without and then with review acknowledgement on that draft
+- **THEN** the first invocation SHALL reject and the second SHALL pass
+- **AND** the converter SHALL NOT change the staged file on either invocation
+- **AND** acknowledgement SHALL NOT waive protected or must-fix converter findings or any style-check failure
 
 #### Scenario: Rejection carries ordered typed data
 
 - **WHEN** at least one check exits nonzero and no check is unavailable, even if the failing check prints only advisory text or nothing
 - **THEN** the failed result SHALL be `{ success: false, error, code: "SKILL_OUTBOUND_LINT_REJECTED", data: { exitCode, truncated, diagnostic? } }` in that field order
-- **AND** `exitCode` SHALL be the exit code of the first rejecting check in configured order
+- **AND** the reporting order SHALL be built-ins first, then extras in effective configuration order within each diagnostic priority
 - **AND** `diagnostic` SHALL be omitted if no rejecting checker supplies a retained line
 - **AND** a check with no retained line SHALL contribute no labelled block
 
@@ -1886,8 +1909,9 @@ Delivery SHALL proceed only when every configured check exits 0. Any numeric non
 - **WHEN** the diagnostic is built from stdout and stderr
 - **THEN** it SHALL omit passing output and put a recognized blocking finding before lower-priority rejecting-checker output
 - **AND** the finding SHALL include its checker label, rule, payload location, and any recognized explicit correction before lower-priority detail, without requiring space for the absolute payload path
+- **AND** the two built-in style checkers SHALL have distinct labels
 - **AND** byte-identical lines within a check SHALL be deduplicated
-- **AND** the complete serialized result line, including the HTTP status suffix when forwarded by the CLI, SHALL fit within 1,024 UTF-8 bytes without splitting a code point or JSON escape
+- **AND** the complete serialized result line, including the HTTP status suffix and newline when forwarded by the CLI, SHALL fit within 768 UTF-8 bytes without splitting a code point or JSON escape
 - **AND** the truncation flag SHALL remain outside the diagnostic text and indicate clipping or omitted output from a rejecting checker
 
 #### Scenario: Unstructured rejecting output remains available
@@ -1898,7 +1922,7 @@ Delivery SHALL proceed only when every configured check exits 0. Any numeric non
 
 #### Scenario: Unavailable carries no diagnostics
 
-- **WHEN** the result is `SKILL_OUTBOUND_LINT_UNAVAILABLE`
+- **WHEN** the result is `SKILL_OUTBOUND_LINT_UNAVAILABLE`, including when an earlier check rejected
 - **THEN** the result SHALL omit `data` and any partial checker output
 - **AND** its fixed error SHALL tell the agent to report the unavailable or misconfigured checker instead of rewriting the draft blindly
 
@@ -1912,7 +1936,7 @@ Delivery SHALL proceed only when every configured check exits 0. Any numeric non
 #### Scenario: Corrected draft can deliver in the same session
 
 - **GIVEN** a rejection and an active turn within the existing attempt limits
-- **WHEN** the agent revises the payload file so every check exits 0 and reruns the skill
+- **WHEN** the agent revises the payload file so every check exits zero and reruns the skill
 - **THEN** delivery SHALL proceed without the rejection having consumed a successful-delivery slot
 
 ### Requirement: Outbound Lint Diagnostic Privacy And Recovery
@@ -1956,26 +1980,32 @@ Failed ACP tool updates carrying a canonical lint result line SHALL be logged at
 
 ### Requirement: Outbound Lint Configuration And Sources
 
-The system SHALL read an optional ordered `skills.outboundLint.checks` array of absolute checker paths; omission disables linting. The value MAY come from YAML, from `AGENT_OUTBOUND_LINT_CHECKS`, or from the chart's `outboundLintChecks` value; environment overrides SHALL win over YAML. A present `outboundLint` MUST be a mapping and a present `checks` MUST be a non-empty array of non-empty absolute strings without NUL, else startup fails with `CONFIG_INVALID`.
+The system SHALL interpret `skills.outboundLint.checks` as optional ordered extras. Helm and the environment SHALL override YAML for extras only. Missing extras SHALL leave all built-ins active. A present section SHALL be a mapping and a present list SHALL be a non-empty array of non-empty absolute strings without NUL.
 
 #### Scenario: Omitted section disables the feature
 
-- **WHEN** `skills.outboundLint` or its `checks` key is omitted from YAML and `AGENT_OUTBOUND_LINT_CHECKS` is unset or empty
-- **THEN** startup SHALL succeed and no outbound checker SHALL run for any skill
+- **WHEN** `skills.outboundLint` or its `checks` key is omitted and `AGENT_OUTBOUND_LINT_CHECKS` is unset or empty
+- **THEN** startup SHALL succeed and the optional extras stage SHALL have no checks
+- **AND** the three built-ins SHALL remain active for covered deliveries
 
 #### Scenario: Valid operator configuration
 
-- **GIVEN** the YAML below under `skills:`
-  ```yaml
-  outboundLint:
-    checks:
-      - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
-      - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
-      - /home/air/.agents/skills/chinese-traditional-conversion/scripts/convert.py
-  ```
+- **GIVEN** YAML contains an ordered list of absolute custom checker paths
 - **WHEN** the configuration is loaded
 - **THEN** startup SHALL succeed and preserve the array order
-- **AND** it SHALL NOT probe whether any path exists, is executable, or has an interpreter
+- **AND** it SHALL NOT probe whether any extra exists, is executable, or has an interpreter
+
+#### Scenario: Prior lists naming the stock built-ins run them only once
+
+- **GIVEN** the effective list contains entries below, interleaved with other custom paths or repeated
+  ```yaml
+  - /home/air/.agents/skills/writing-style-guideline/scripts/lint.sh
+  - /home/air/.agents/skills/chinese-content-writing-guideline/scripts/lint.sh
+  - /home/air/.agents/skills/chinese-traditional-conversion/scripts/convert.py
+  ```
+- **WHEN** the outbound pipeline is composed
+- **THEN** these exact entries and the corresponding exact paths under `/opt/air/outbound-lint` SHALL be omitted from the extras stage
+- **AND** the relative order of all other entries SHALL be unchanged
 
 #### Scenario: Invalid shapes fail at startup
 
@@ -2039,21 +2069,21 @@ The system SHALL read an optional ordered `skills.outboundLint.checks` array of 
 
 ### Requirement: Outbound Lint Chart Value
 
-The Helm chart SHALL expose a top-level `outboundLintChecks` array. A non-empty list SHALL render `AGENT_OUTBOUND_LINT_CHECKS` in the chart Secret as its JSON serialization. An empty list SHALL contribute no override. Setting both `outboundLintChecks` and `env.AGENT_OUTBOUND_LINT_CHECKS` SHALL fail rendering. The chart SHALL NOT verify that listed executables exist.
+The Helm chart SHALL expose `outboundLintChecks` for extras. A non-empty list SHALL render `AGENT_OUTBOUND_LINT_CHECKS` in the chart Secret as its JSON serialization; an empty list SHALL contribute no override. Setting both the list and `env.AGENT_OUTBOUND_LINT_CHECKS` SHALL fail rendering. Rendering SHALL NOT check executable paths.
 
 #### Scenario: Non-empty value renders the Secret key
 
-- **GIVEN** `outboundLintChecks` lists three absolute checker paths
+- **GIVEN** `outboundLintChecks` lists absolute extra checker paths
 - **WHEN** the chart is rendered
 - **THEN** the chart Secret SHALL contain `AGENT_OUTBOUND_LINT_CHECKS` equal to their JSON array
-- **AND** no other configuration key SHALL be required to enable linting
+- **AND** the rendered value SHALL override the YAML extras without replacing the built-ins
 
 #### Scenario: Empty value renders no override
 
 - **GIVEN** `outboundLintChecks` is empty or unset and `env.AGENT_OUTBOUND_LINT_CHECKS` is unset
 - **WHEN** the chart is rendered
 - **THEN** the chart Secret SHALL NOT contain `AGENT_OUTBOUND_LINT_CHECKS`
-- **AND** a mounted YAML `skills.outboundLint.checks` list SHALL remain effective
+- **AND** a mounted YAML `skills.outboundLint.checks` list SHALL remain effective for extras
 
 #### Scenario: Two chart channels are rejected
 
@@ -2099,3 +2129,22 @@ When the effective outbound-lint override is non-empty, the Deployment pod templ
 
 - **WHEN** a reaction request presents a live session ID without authentication for that session
 - **THEN** the Skill API SHALL reject it before any platform write
+
+### Requirement: Built-In Outbound Checker Trust
+
+The daemon SHALL run outbound built-ins only from the protected release installation. It SHALL NOT discover or fall back to scripts or assets under an agent-writable skill root.
+
+#### Scenario: An agent-facing copy does not override a built-in
+
+- **GIVEN** the protected release installation is available and an agent-facing skill tree contains a different script or converter asset at the corresponding relative path
+- **WHEN** a covered delivery reaches the lint gate
+- **THEN** the daemon SHALL use only the protected copies for the built-ins
+- **AND** the built-in commands and their helper lookup SHALL NOT inherit an agent or daemon `PATH`
+
+#### Scenario: Missing or unsafe installation fails closed
+
+- **GIVEN** the daemon starts with a protected script or converter asset missing, not a regular file, or reached through a writable or symlinked component
+- **WHEN** a covered delivery reaches the lint gate
+- **THEN** the result SHALL be `SKILL_OUTBOUND_LINT_UNAVAILABLE` with no diagnostics
+- **AND** no checker SHALL start and no delivery SHALL occur
+- **AND** startup and operations outside the lint gate SHALL NOT fail because of the missing or unsafe package
