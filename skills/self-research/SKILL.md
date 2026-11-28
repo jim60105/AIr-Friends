@@ -23,7 +23,6 @@ Your personal workspace is at `$AGENT_WORKSPACE/` (use this environment-variable
 - Do NOT store user private information here, use `memory-save` for user-related memories
 - This workspace is shared across all conversations and users
 - Use kebab-case filenames in English (e.g., `cooking-techniques.md`)
-- Follow the skill({ name: "chinese-content-writing-guideline" }) instructions** when writing notes in Chinese to ensure high-quality content
 
 ## Research Workflow
 
@@ -64,6 +63,7 @@ After writing, review your entire note and verify:
 - Every factual claim is supported by the references you found, remove or correct anything you cannot verify
 - **NO personal information about any user** is included, remove if found
 - Your opinions and analysis are clearly distinguished from factual statements
+- Your note follows the prose rules in the active prompt, including Taiwan terminology for Traditional Chinese notes
 
 ## Sandbox Command Rules
 

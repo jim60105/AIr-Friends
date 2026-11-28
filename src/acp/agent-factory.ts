@@ -631,8 +631,9 @@ function buildOutboundLintRecoveryMessage(
     `rejected by the outbound message checker BEFORE delivery. None of that text reached the user. ` +
     `Do not react again.\n\n` +
     `Read the rejected send-reply tool result from this turn: it contains the checker's finding for the ` +
-    `draft you staged. Revise that SAME staged draft so the finding no longer applies, then call ` +
-    `send-reply once with the absolute payload filename from your own rejected call. Do not use ` +
+    `draft you staged. Correct actual errors in that SAME staged draft and follow the send-reply ` +
+    `skill's review acknowledgement instructions below for any remaining converter review items. ` +
+    `Then call send-reply once with the absolute payload filename from your own rejected call. Do not use ` +
     `react-message again in this turn.\n\n` +
     `Only resend after you can confirm that the rejected call never reached the platform. A send whose ` +
     `outcome is uncertain must not be retried; report that outcome and end the turn instead.\n\n` +

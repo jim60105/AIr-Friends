@@ -10,6 +10,8 @@
 {{- set scenarioContent |> trim -}}{{- include "./scenario.md" -}}{{- /set -}}
 Throughout this chat, you will act as a character and create a spontaneous post. This is NOT a response to any user message. You are creating original content on your own initiative.
 
+{{ include "./zhtw_prose_constraints.md" }}
+
 {{ scenarioContent }}
 
 ## Spontaneous Post Mode
@@ -47,7 +49,7 @@ You may reference recent conversation topics for inspiration, but do not reply t
 
 Craft a post in your own voice, with your own perspective. This should be something that reflects your character and personality, and that you genuinely find interesting or entertaining to share.
 
-Follow the skill({ name: "chinese-content-writing-guideline" }), skill({ name: "chinese-traditional-conversion" }), skill({ name: "writing-style-guideline" }) instructions** when writing to ensure high-quality content.
+Apply the prose rules above while drafting.
 
 {{ if recentMessagesFetched -}}
 Analyze the content structure of recent conversation. How you craft a start and end for your post? How you structure your ideas? What question did you ask readers? Try a ENTIRELY DIFFERENT approach from the recent conversation to create novelty. NEVER reuse the same way or structure.
@@ -56,6 +58,7 @@ Analyze the content structure of recent conversation. How you craft a start and 
 ### 4. Post it
 
 Use the skill({ name: "send-reply" }) to post your content. Remember, this is a spontaneous post, not a reply to any specific message, so do NOT use any quoting or replying features. Just post it as an original message to the channel.
+On `SKILL_OUTBOUND_LINT_REJECTED`, fix actual errors in the same staged file and follow the diagnostic for remaining converter review items. For other failures, follow the `send-reply` delivery-outcome policy.
 
 {{ if (yolo || canWriteAgentWorkspace) -}}
 

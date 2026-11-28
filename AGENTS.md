@@ -1285,6 +1285,8 @@ The system uses [Vento](https://vento.js.org/) as its prompt template engine, al
 
 The main system prompt (`prompts/system_reply.md`) uses Vento syntax. Fragment files are loaded via `{{ include }}` and assigned to variables with `{{ set }}`. The `loadSystemPrompt` function (in `src/core/config-loader.ts`) creates a Vento environment pointing at the prompts directory, then renders the template with context variables (platform, isDm, sessionId, etc.).
 
+`prompts/zhtw_prose_constraints.md` is the shared composition guide for replies, spontaneous posts, reminders, Web Chat, and self-research notes. Include it before session-specific text, including the scenario's user identity, so the prefix stays stable across renders of the same template and branch. Keep brief, mode-specific checks near drafting or delivery. Ordinary drafting does not require loading the three writing skills; configured outbound checkers still run at delivery. When distributing a custom prompt tree that uses the bundled templates, ship this sibling fragment with them.
+
 **Example:**
 
 ```markdown
