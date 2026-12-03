@@ -1310,48 +1310,25 @@ export class ContextAssembler {
   }
 }
 
-/** Reaction keys the adapters publish as Discord `name:id`. */
-const DISCORD_REACTION_KEY = /^[A-Za-z0-9_]+:\d+$/;
-
 /** One shared legend for both reply and spontaneous prompt paths. */
 const EMOJI_LEGEND =
-  "Pick only listed custom emoji. Unicode emoji need no entry. If reacting is available, copy the first value verbatim to `react-message --emoji`, without annotations. In text, copy the value after the full ` | text: ` separator when present, preserving its whitespace. Otherwise reuse `:name:` as-is or wrap `name:id` as `<:name:id>` (`<a:name:id>` if marked `(animated)`). Use other shared values as-is.";
+  "Use only listed custom emoji inline when they fit. Copy before the final ` | react: ` as text; if reacting is available, copy after it for `--emoji` (omit notes). A lone value works for both. Unicode needs no listing.";
 
 /**
- * Render one compact catalog row: the exact reaction value first, then any
- * animation or restriction annotation, then a literal text override.
+ * Keep the text value copyable. A separate reaction field carries a different
+ * value or annotations that must not become part of the text.
  */
 function formatEmojiRow(emoji: PlatformEmoji): string {
-  const reaction = emoji.useAsReaction;
-  const text = emoji.useInText;
-  const discordShaped = DISCORD_REACTION_KEY.test(reaction);
-  let reactionPart = reaction;
-  let textPart = "";
+  const { useInText, useAsReaction, isSensitive } = emoji;
+  const roleRestricted = (emoji.roleIdsThatCanBeUsedThisEmojiAsReaction?.length ?? 0) > 0;
+  if (useInText === useAsReaction && !isSensitive && !roleRestricted) return useInText;
 
-  if (text === reaction) {
-    // A Discord-shaped shared value is ambiguous with a static wrapper, so the
-    // explicit override form disambiguates it.
-    if (discordShaped) textPart = ` | text: ${text}`;
-  } else if (discordShaped) {
-    if (text === `<a:${reaction}>`) {
-      reactionPart += " (animated)";
-    } else if (text !== `<:${reaction}>`) {
-      textPart = ` | text: ${text}`;
-    }
-  } else {
-    textPart = ` | text: ${text}`;
-  }
-
-  const restrictions: string[] = [];
-  if (emoji.isSensitive) restrictions.push("sensitive");
-  if ((emoji.roleIdsThatCanBeUsedThisEmojiAsReaction?.length ?? 0) > 0) {
-    restrictions.push("role-restricted");
-  }
-  if (restrictions.length > 0) {
-    reactionPart += ` (reaction restricted: ${restrictions.join(", ")})`;
-  }
-
-  return reactionPart + textPart;
+  const reactionField = `${useInText} | react: ${useAsReaction}`;
+  if (!isSensitive && !roleRestricted) return reactionField;
+  const restrictions = isSensitive
+    ? roleRestricted ? "sensitive, role-restricted" : "sensitive"
+    : "role-restricted";
+  return `${reactionField} (reaction restricted: ${restrictions})`;
 }
 
 /**

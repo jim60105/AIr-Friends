@@ -9,6 +9,9 @@ The system SHALL render available custom emojis under `## Available Custom Emoji
 #### Scenario: The shared legend distinguishes reactions, text and Unicode
 - **WHEN** a catalog with one or more groups is emitted
 - **THEN** a single shared legend SHALL precede the rows and describe inline values, reaction values and Unicode as separate uses
+- **AND** it SHALL restrict inline custom emoji to the listed entries and state that Unicode needs no listing
+- **AND** it SHALL direct copying the text before the final ` | react: ` as inline text and, when reacting is available, the value after it for `--emoji` without its note
+- **AND** a lone value SHALL work for both uses
 
 #### Scenario: Discord wrappers shorten without changing the reaction value
 - **GIVEN** Discord entries with static and animated markup

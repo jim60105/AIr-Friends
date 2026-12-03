@@ -1789,7 +1789,7 @@ test("ReplyHandler - edit-reply lints only when the edit would proceed", async (
   }
 });
 
-test("ReplyHandler - the checker receives exactly the bytes the adapter delivers", async () => {
+test("ReplyHandler - linted staged replies preserve inline Discord emoji at delivery", async () => {
   const workspace = lintWorkspace("discord");
   const checkRoot = makeTempDirSync({ prefix: "reply-lint-check-" });
   try {
@@ -1797,7 +1797,8 @@ test("ReplyHandler - the checker receives exactly the bytes the adapter delivers
     const check = join(checkRoot, "copy.sh");
     fs.writeFileSync(check, `#!/bin/sh\n/bin/cat "$1" > '${copy}'\n`, { mode: 0o755 });
     const payload = join(workspace.tmpPath, "reply.md");
-    const raw = "第一行 <b>bold</b> \\n second $0.5\n第三行";
+    const raw =
+      "第一行 <b>bold</b> <:wave:876320271831793744> \\n second $0.5 <a:wave_anim:223456789012345678>\n第三行";
     fs.writeFileSync(payload, raw);
     const delivered: string[] = [];
     const handler = new ReplyHandler(
@@ -1812,7 +1813,10 @@ test("ReplyHandler - the checker receives exactly the bytes the adapter delivers
     assertEquals(result.success, true);
     assertEquals(delivered.length, 1);
     assertEquals(fs.readFileSync(copy, "utf8"), raw);
-    assertEquals(delivered[0], unescapeNewlines(stripXmlTags(raw)));
+    assertEquals(
+      delivered[0],
+      "第一行 bold <:wave:876320271831793744> \n second $0.5 <a:wave_anim:223456789012345678>\n第三行",
+    );
   } finally {
     fs.rmSync(workspace.path, { recursive: true, force: true });
     fs.rmSync(checkRoot, { recursive: true, force: true });

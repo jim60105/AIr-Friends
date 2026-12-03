@@ -19,4 +19,5 @@ The `react-message` recipes SHALL pass the exact platform reaction value to `--e
 #### Scenario: Unicode and restrictions remain intact
 - **WHEN** the documented Unicode recipe is followed
 - **THEN** `--emoji` SHALL receive the Unicode emoji itself without a corresponding custom emoji row
+- **AND** the instructions SHALL retain optional use at most once and say to skip discovery rather than delay a planned text reply
 - **AND** supplying the exact reaction value from a restricted row SHALL leave platform restrictions in force

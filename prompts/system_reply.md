@@ -57,6 +57,11 @@ This is a one-on-one private conversation. The following rules apply:
 
 {{- /if }}
 
+{{ if platform === "discord" || platform === "misskey" -}}
+When a custom emoji from Available Custom Emojis fits the tone, paste its text value directly into your reply, outside code formatting. A reaction is a separate action.
+
+{{- /if }}
+
 {{ agentWorkspaceContent }}
 
 {{ browserAutomationContent }}
