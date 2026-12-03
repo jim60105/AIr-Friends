@@ -63,8 +63,10 @@ test("skill docs gate - script examples carry no token-form staging strings", ()
 // that a public platform accepted a reaction or a file.
 // ---------------------------------------------------------------------------
 
-const DISCORD_EMOJI_ID = "123456789012345678";
-const DISCORD_ANIMATED_EMOJI_ID = "223456789012345678";
+// Distinct from the shipped examples, so the renderer checks below prove the
+// adapter transformation rather than matching the documentation.
+const DISCORD_EMOJI_ID = "876320271831793744";
+const DISCORD_ANIMATED_EMOJI_ID = "876320271831793745";
 
 /**
  * The seeded shape of the adapter's private discord.js client cache. An
@@ -78,7 +80,7 @@ interface DiscordClientCacheStub {
 /**
  * The REAL `DiscordAdapter.fetchEmojis()` transformation over a seeded guild
  * emoji cache (the transport seam is the mocked platform data): one static and
- * one animated guild emoji, i.e. exactly the values the recipes quote.
+ * one animated guild emoji, distinct from the shipped recipe examples.
  */
 async function discordEmojiFixture(): Promise<{
   adapter: DiscordAdapter;
@@ -93,13 +95,13 @@ async function discordEmojiFixture(): Promise<{
       cache: new Map([
         ["e1", {
           id: DISCORD_EMOJI_ID,
-          name: "wave",
+          name: "fixture_static",
           animated: false,
           roles: { cache: new Map<string, unknown>() },
         }],
         ["e2", {
           id: DISCORD_ANIMATED_EMOJI_ID,
-          name: "wave_anim",
+          name: "fixture_anim",
           animated: true,
           roles: { cache: new Map<string, unknown>() },
         }],
@@ -133,7 +135,7 @@ async function misskeyEmojiFixture(): Promise<{
       if (endpoint === "emojis") {
         return Promise.resolve({
           emojis: [{
-            name: "wave",
+            name: "fixture_shared",
             category: "Reactions",
             aliases: [],
             url: "https://example.invalid/wave.png",
@@ -173,31 +175,46 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
     // Real adapter transformation: Discord reacts with `name:id`, Misskey with `:name:`.
     assertEquals(
       discordEmojis.map((e) => e.useAsReaction),
-      [`wave:${DISCORD_EMOJI_ID}`, `wave_anim:${DISCORD_ANIMATED_EMOJI_ID}`],
+      [`fixture_static:${DISCORD_EMOJI_ID}`, `fixture_anim:${DISCORD_ANIMATED_EMOJI_ID}`],
     );
-    assertEquals(discordEmojis[0].useInText, `<:wave:${DISCORD_EMOJI_ID}>`);
+    assertEquals(discordEmojis[0].useInText, `<:fixture_static:${DISCORD_EMOJI_ID}>`);
     // Animated: only the text markup carries the `a`; the reaction shape is unchanged.
-    assertEquals(discordEmojis[1].useInText, `<a:wave_anim:${DISCORD_ANIMATED_EMOJI_ID}>`);
-    assertEquals(discordEmojis[1].useAsReaction, `wave_anim:${DISCORD_ANIMATED_EMOJI_ID}`);
+    assertEquals(discordEmojis[1].useInText, `<a:fixture_anim:${DISCORD_ANIMATED_EMOJI_ID}>`);
+    assertEquals(discordEmojis[1].useAsReaction, `fixture_anim:${DISCORD_ANIMATED_EMOJI_ID}`);
     assertEquals(requestedEndpoints, ["emojis"]);
-    assertEquals(misskeyEmojis.map((e) => e.useAsReaction), [":wave:"]);
-    assertEquals(misskeyEmojis[0].useInText, ":wave:");
+    assertEquals(misskeyEmojis.map((e) => e.useAsReaction), [":fixture_shared:"]);
+    assertEquals(misskeyEmojis[0].useInText, ":fixture_shared:");
 
     await withEmojiAssembler((assembler) => {
       const allEmojis = [...discordEmojis, ...misskeyEmojis];
       const rendered = assembler.formatEmojiSection(allEmojis);
-      const renderedRows = allEmojis.map((emoji) => {
-        const row = rendered.split("\n").find((line) =>
-          line === emoji.useAsReaction || line.startsWith(`${emoji.useAsReaction} `)
+      const separator = " | react: ";
+      const lines = rendered.split("\n");
+      const rowFor = (emoji: PlatformEmoji): string => {
+        const row = lines.find((line) =>
+          line === emoji.useInText || line.startsWith(emoji.useInText + separator)
         );
-        assert(row !== undefined, `formatter omitted ${emoji.useAsReaction}`);
+        assert(row !== undefined, `formatter omitted the literal text value ${emoji.useInText}`);
         return row!;
-      });
+      };
+
+      // Independent of the shipped examples, the renderer must keep each real
+      // adapter value: Discord's markup then its bare `name:id`, and Misskey's
+      // single shared value with no reaction field.
+      assertEquals(
+        rowFor(discordEmojis[0]!),
+        `<:fixture_static:${DISCORD_EMOJI_ID}> | react: fixture_static:${DISCORD_EMOJI_ID}`,
+      );
+      assertEquals(
+        rowFor(discordEmojis[1]!),
+        `<a:fixture_anim:${DISCORD_ANIMATED_EMOJI_ID}> | react: fixture_anim:${DISCORD_ANIMATED_EMOJI_ID}`,
+      );
+      assertEquals(rowFor(misskeyEmojis[0]!), ":fixture_shared:");
 
       const doc = fs.readFileSync("skills/react-message/SKILL.md", "utf8");
-      const documentedRows: string[] = [];
-      const documentedValues: string[] = [];
-      for (const block of fencedBlocks(doc)) {
+      const blocks = fencedBlocks(doc);
+      const markupForms = new Set<string>();
+      for (const block of blocks) {
         const rowLines = block.filter((line) => line.trimStart().startsWith("# Emoji list entry:"));
         if (rowLines.length === 0) continue;
         // One row and one command per custom-example fence, so a bad extra
@@ -212,28 +229,51 @@ test("skill docs gate - reaction recipe quotes the adapter values the emoji sect
         const match = commandLines[0]!.match(/--emoji\s+"([^"]*)"/);
         assert(match !== null, `no quoted --emoji argument in: ${commandLines[0]}`);
 
-        // The command consumes the row's first value verbatim, annotations excluded.
-        assertEquals(match![1], row.split(/\s+/)[0]);
+        // A documented command consumes the reaction field of its own row, or
+        // the lone shared value; it never passes the inline text.
+        const split = row.lastIndexOf(separator);
+        const reaction = split < 0 ? row : row.slice(split + separator.length).split(" ", 1)[0];
+        assertEquals(match![1], reaction);
         assertEquals(parseReactMessageArgs(["--emoji", match![1]]).emoji, match![1]);
-        documentedRows.push(row);
-        documentedValues.push(match![1]);
+
+        // Validate each documented platform form without pinning its example.
+        if (split < 0) {
+          assert(/^:[^\s:]+:$/.test(row), `shared row is not a lone :name: value: ${row}`);
+          markupForms.add("shared");
+        } else {
+          const discord = row.match(
+            /^<(a?):([A-Za-z0-9_]+):(\d+)> \| react: ([A-Za-z0-9_]+):(\d+)$/,
+          );
+          assert(discord !== null, `row is not text-first Discord markup: ${row}`);
+          assertEquals(discord![2], discord![4]);
+          assertEquals(discord![3], discord![5]);
+          assertEquals(match![1], `${discord![2]}:${discord![3]}`);
+          markupForms.add(discord![1] === "a" ? "animated" : "static");
+        }
       }
 
-      // Every documented custom row is a real rendered row, including `(animated)`.
-      assertEquals(new Set(documentedRows), new Set(renderedRows));
+      // The docs cover both Discord markup forms and a shared Misskey row.
       assertEquals(
-        new Set(documentedValues),
-        new Set(allEmojis.map((emoji) => emoji.useAsReaction)),
+        [...markupForms].sort(),
+        ["animated", "shared", "static"],
+        `documented platform forms: ${[...markupForms].join(", ")}`,
       );
 
-      // Unicode uses the character itself from its own command fence.
-      const unicodeBlock = fencedBlocks(doc).find((block) =>
-        block.some((line) => line.includes('--emoji "❤️"'))
+      // A rowless command fence still accepts a literal Unicode emoji.
+      const unicodeBlocks = blocks.filter((block) =>
+        !block.some((line) => line.trimStart().startsWith("# Emoji list entry:")) &&
+        block.some((line) => line.includes("--emoji"))
       );
-      assert(unicodeBlock !== undefined);
-      const unicodeMatch = unicodeBlock!.join("\n").match(/--emoji\s+"([^"]*)"/);
-      assert(unicodeMatch !== null);
-      assertEquals(parseReactMessageArgs(["--emoji", unicodeMatch![1]]).emoji, "❤️");
+      assert(unicodeBlocks.length > 0, "no Unicode command example");
+      for (const block of unicodeBlocks) {
+        const match = block.join("\n").match(/--emoji\s+"([^"]*)"/);
+        assert(match !== null);
+        assert(
+          !/[:<>\s]/u.test(match![1]) && /\p{Extended_Pictographic}/u.test(match![1]),
+          `not a single literal Unicode emoji: ${match![1]}`,
+        );
+        assertEquals(parseReactMessageArgs(["--emoji", match![1]]).emoji, match![1]);
+      }
     });
   } finally {
     await discord.disconnect();

@@ -147,12 +147,12 @@ function sectionBodyTokens(userMessage: string, heading: string): number {
   return estimateTokens((end < 0 ? rest : rest.slice(0, end)).trim());
 }
 
-/** The rendered compact row for an exact reaction value. */
-function renderedEmojiRow(section: string, reaction: string): string {
+/** The rendered compact row for an exact inline value. */
+function renderedEmojiRow(section: string, text: string): string {
   const row = section.split("\n").find((line) =>
-    line === reaction || line.startsWith(`${reaction} `) || line.startsWith(`${reaction} |`)
+    line === text || line.startsWith(`${text} | react: `)
   );
-  if (!row) throw new Error(`No rendered row for reaction ${reaction}`);
+  if (!row) throw new Error(`No rendered row for inline emoji ${text}`);
   return row;
 }
 
@@ -702,12 +702,12 @@ test("ContextAssembler - formatEmojiSection renders one compact row per emoji", 
       {
         name: "custom",
         animated: false,
-        useInText: "custom text",
+        useInText: " custom | react: literal text ",
         useAsReaction: "custom_reaction",
         category: "Rows",
       },
       {
-        // Equal values on a Discord-shaped key keep an explicit text override.
+        // An exact shared value is never rewritten into a Discord wrapper.
         name: "equal_key_name",
         animated: false,
         useInText: "eq_key:123456789012345678",
@@ -715,7 +715,7 @@ test("ContextAssembler - formatEmojiSection renders one compact row per emoji", 
         category: "Rows",
       },
       {
-        // A wrapper that does not match the reaction stays literal text.
+        // The text markup and reaction may have different platform keys.
         name: "mismatch_name",
         animated: false,
         useInText: "<:other_wave:223456789012345678>",
@@ -723,7 +723,7 @@ test("ContextAssembler - formatEmojiSection renders one compact row per emoji", 
         category: "Rows",
       },
       {
-        // An exact-looking wrapper around a non-Discord key is not shortened.
+        // Separating the values does not depend on the reaction key shape.
         name: "invalid_key_name",
         animated: false,
         useInText: "<:bad-key:12a>",
@@ -734,13 +734,13 @@ test("ContextAssembler - formatEmojiSection renders one compact row per emoji", 
 
     const section = assembler.formatEmojiSection(testEmojis);
     const expectedRows = [
-      "static_fixture:876320271831793744",
-      "anim_fixture:876320271831793745 (animated)",
+      "<:static_fixture:876320271831793744> | react: static_fixture:876320271831793744",
+      "<a:anim_fixture:876320271831793745> | react: anim_fixture:876320271831793745",
       ":wave:",
-      "custom_reaction | text: custom text",
-      "eq_key:123456789012345678 | text: eq_key:123456789012345678",
-      "mismatch:323456789012345678 | text: <:other_wave:223456789012345678>",
-      "bad-key:12a | text: <:bad-key:12a>",
+      " custom | react: literal text  | react: custom_reaction",
+      "eq_key:123456789012345678",
+      "<:other_wave:223456789012345678> | react: mismatch:323456789012345678",
+      "<:bad-key:12a> | react: bad-key:12a",
     ];
 
     assertEquals(section.startsWith("## Available Custom Emojis\n\n"), true);
@@ -783,11 +783,11 @@ test("ContextAssembler - formatEmojiSection preserves groups, duplicates and sol
       section.slice(section.indexOf("### First"), section.indexOf("### Second")).trimEnd(),
       [
         "### First",
-        "duplicate:111111111111111111",
-        "duplicate:333333333333333333",
+        "<:duplicate:111111111111111111> | react: duplicate:111111111111111111",
+        "<:duplicate:333333333333333333> | react: duplicate:333333333333333333",
       ].join("\n"),
     );
-    assertStringIncludes(section, "duplicate:222222222222222222");
+    assertStringIncludes(section, "<:duplicate:222222222222222222>");
 
     const uncategorized = assembler.formatEmojiSection([{
       name: "cat",
@@ -879,7 +879,7 @@ test("ContextAssembler - formatEmojiSection marks reaction restrictions", async 
         category: "Reactions",
       },
       {
-        // The reaction annotation stays before the literal override.
+        // The reaction annotation stays separate from inline text.
         name: "pair_sensitive",
         animated: false,
         useInText: "hello",
@@ -901,14 +901,14 @@ test("ContextAssembler - formatEmojiSection marks reaction restrictions", async 
     const section = assembler.formatEmojiSection(testEmojis);
     const expectedRows = [
       ":free:",
-      ":sensitive_one: (reaction restricted: sensitive)",
-      ":role_only: (reaction restricted: role-restricted)",
-      ":both: (reaction restricted: sensitive, role-restricted)",
+      ":sensitive_one: | react: :sensitive_one: (reaction restricted: sensitive)",
+      ":role_only: | react: :role_only: (reaction restricted: role-restricted)",
+      ":both: | react: :both: (reaction restricted: sensitive, role-restricted)",
       ":open_roles:",
       ":local_only:",
-      ":pair: | text: hello (reaction restricted: sensitive)",
-      ":pair: (reaction restricted: sensitive) | text: hello",
-      "anim_restricted:876320271831793746 (animated) (reaction restricted: sensitive, role-restricted)",
+      "hello (reaction restricted: sensitive) | react: :pair:",
+      "hello | react: :pair: (reaction restricted: sensitive)",
+      "<a:anim_restricted:876320271831793746> | react: anim_restricted:876320271831793746 (reaction restricted: sensitive, role-restricted)",
     ];
     assertEquals(
       section.slice(section.indexOf("### Reactions")),
@@ -1124,7 +1124,7 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
     baseTokens = assembler.formatContext(context).estimatedTokens;
   });
 
-  const firstRow = renderedEmojiRow(fullSingle, boundaryEmoji.useAsReaction);
+  const firstRow = renderedEmojiRow(fullSingle, boundaryEmoji.useInText);
   const firstFragment = `\n\n### Boundary\n${firstRow}`;
   const prefix = fullSingle.slice(0, fullSingle.indexOf(firstFragment));
   assert(prefix.startsWith("## Available Custom Emojis\n\n"));
@@ -1141,7 +1141,7 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
   assertEquals(omitted.userMessage.includes("## Available Custom Emojis"), false);
 
   // The next row in the same group needs one more complete fragment.
-  const secondRow = renderedEmojiRow(fullSecond, overrideEmoji.useAsReaction);
+  const secondRow = renderedEmojiRow(fullSecond, overrideEmoji.useInText);
   const secondCharge = firstCharge + estimateTokens(`\n${secondRow}`);
   const both = await formatTriggerOnly(baseTokens + secondCharge, [
     boundaryEmoji,
@@ -1160,7 +1160,7 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
   assert(estimateTokens(emojiSectionFrom(both.userMessage)) <= secondCharge);
 
   // A row starting another group carries the blank line and heading.
-  const otherRow = renderedEmojiRow(fullOther, otherEmoji.useAsReaction);
+  const otherRow = renderedEmojiRow(fullOther, otherEmoji.useInText);
   const otherCharge = firstCharge + estimateTokens(`\n\n### Other\n${otherRow}`);
   const bothGroups = await formatTriggerOnly(baseTokens + otherCharge, [
     boundaryEmoji,
@@ -1181,7 +1181,7 @@ test("ContextAssembler - formatContext admits whole compact emoji rows at the ex
 
   // A group whose first row does not fit is skipped without an orphan heading;
   // a later, smaller group still fits the unchanged remaining budget.
-  const smallRow = renderedEmojiRow(fullMixed, smallEmoji.useAsReaction);
+  const smallRow = renderedEmojiRow(fullMixed, smallEmoji.useInText);
   const mixedPrefix = fullMixed.slice(0, fullMixed.indexOf("\n\n### Huge\n"));
   const smallCharge = estimateTokens(mixedPrefix) +
     estimateTokens(`\n\n### Small\n${smallRow}`) + estimateTokens("\n");
@@ -1241,7 +1241,7 @@ test("ContextAssembler - compact catalogs keep the 50-row cap", async () => {
 
 test("ContextAssembler - compact rows estimate smaller than legacy markup", async () => {
   await withTestContextAssembler((assembler) => {
-    const legacyRows = (emojis: PlatformEmoji[]): string => {
+    const legacySection = (emojis: PlatformEmoji[], prefix: string): string => {
       const grouped = new Map<string, PlatformEmoji[]>();
       for (const emoji of emojis) {
         const category = emoji.category ?? "Uncategorized";
@@ -1258,7 +1258,7 @@ test("ContextAssembler - compact rows estimate smaller than legacy markup", asyn
         }
         lines.push("");
       }
-      return lines.join("\n");
+      return `${prefix}\n\n${lines.join("\n")}`;
     };
 
     const discordEmojis: PlatformEmoji[] = Array.from({ length: 20 }, (_, index) => {
@@ -1281,9 +1281,13 @@ test("ContextAssembler - compact rows estimate smaller than legacy markup", asyn
     }));
 
     for (const emojis of [discordEmojis, misskeyEmojis]) {
+      const rendered = assembler.formatEmojiSection(emojis);
+      // Keep the same rendered heading and legend on both sides so the check
+      // isolates the row markup rather than a fixed-prefix difference.
+      assert(rendered.includes("\n\n### Bulk\n"));
+      const prefix = rendered.slice(0, rendered.indexOf("\n\n### Bulk\n"));
       assert(
-        estimateTokens(assembler.formatEmojiSection(emojis)) <
-          estimateTokens(legacyRows(emojis)),
+        estimateTokens(rendered) < estimateTokens(legacySection(emojis, prefix)),
       );
     }
   });

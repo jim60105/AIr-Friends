@@ -4302,17 +4302,19 @@ test("SessionOrchestrator - spontaneous custom emoji catalog renders in the bund
     );
     assertStringIncludes(prompt, "## Spontaneous Post Workflow");
     assertStringIncludes(prompt, "## Available Custom Emojis");
-    assertStringIncludes(prompt, "wave:876320271831793744");
-    assertStringIncludes(prompt, "wave_anim:223456789012345678 (animated)");
+    assertStringIncludes(prompt, "<:wave:876320271831793744> | react: wave:876320271831793744");
     assertStringIncludes(
       prompt,
-      "custom_reaction | text: hello (reaction restricted: sensitive)",
+      "<a:wave_anim:223456789012345678> | react: wave_anim:223456789012345678",
     );
-    assertStringIncludes(prompt, "Pick only listed custom emoji");
+    assertStringIncludes(
+      prompt,
+      "hello (reaction restricted: sensitive) | react: custom_reaction",
+    );
     assertStringIncludes(prompt, ":filler_46:");
     assertEquals(prompt.includes(":filler_47:"), false);
 
-    // An empty catalog renders neither the heading nor the legend.
+    // An empty catalog renders no emoji section.
     config.agent.dryRun.outputPath = `${tempDir}/dry-run-empty`;
     const emptyResponse = await orchestrator.processSpontaneousPost(
       "discord",
@@ -4329,7 +4331,6 @@ test("SessionOrchestrator - spontaneous custom emoji catalog renders in the bund
     );
     assertStringIncludes(emptyPrompt, "## Spontaneous Post Workflow");
     assertEquals(emptyPrompt.includes("## Available Custom Emojis"), false);
-    assertEquals(emptyPrompt.includes("Pick only listed custom emoji"), false);
   } finally {
     sessionRegistry?.stop();
     await fsp.rm(tempDir, { recursive: true });
