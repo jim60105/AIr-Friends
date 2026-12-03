@@ -125,7 +125,7 @@ test("getMinimumOmpVersion - defaults to the pinned known-good minimum", () => {
   const original = process.env["AGENT_OMP_MIN_VERSION"];
   try {
     delete process.env["AGENT_OMP_MIN_VERSION"];
-    assertEquals(getMinimumOmpVersion(), "18.6.1");
+    assertEquals(getMinimumOmpVersion(), "19.4.1");
   } finally {
     if (original !== undefined) process.env["AGENT_OMP_MIN_VERSION"] = original;
   }
@@ -134,10 +134,10 @@ test("getMinimumOmpVersion - defaults to the pinned known-good minimum", () => {
 test("getMinimumOmpVersion - honors env override; blank ignored", () => {
   const original = process.env["AGENT_OMP_MIN_VERSION"];
   try {
-    process.env["AGENT_OMP_MIN_VERSION"] = "18.7.0";
-    assertEquals(getMinimumOmpVersion(), "18.7.0");
+    process.env["AGENT_OMP_MIN_VERSION"] = "19.5.0";
+    assertEquals(getMinimumOmpVersion(), "19.5.0");
     process.env["AGENT_OMP_MIN_VERSION"] = "   ";
-    assertEquals(getMinimumOmpVersion(), "18.6.1", "blank override ignored");
+    assertEquals(getMinimumOmpVersion(), "19.4.1", "blank override ignored");
   } finally {
     if (original !== undefined) {
       process.env["AGENT_OMP_MIN_VERSION"] = original;

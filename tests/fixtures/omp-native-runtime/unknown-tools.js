@@ -12,9 +12,10 @@
  *
  * - `parity_unknown_direct` — `loadMode: "essential"`, so the native roster keeps
  *   it top-level and the model can call it directly.
- * - `parity_unknown_mounted` — `loadMode: "discoverable"`, so the native `xd://`
- *   transport mounts it as a device the model reaches through
- *   `write { path: "xd://parity_unknown_mounted", content: "<JSON args>" }`.
+ * - `parity_unknown_mounted` — `loadMode: "discoverable"`, so OMP mounts it as a
+ *   bash tool command (`tools.commands`) the model reaches by running
+ *   `parity_unknown_mounted <args>` through the `bash` tool. (OMP 19 removed the
+ *   older `write xd://<name>` device transport this fixture originally used.)
  *
  * Both are registered with `defaultInactive: false` (active without an explicit
  * `--tools` listing) and `approval: "write"`, and both own a BENIGN EFFECTFUL
@@ -24,8 +25,8 @@
  * available, so a block proved nothing":
  *
  * - Restricted launch: the shipped capability extension blocks every unmatched
- *   name with `rejected_unknown_tool` before dispatch, so BOTH routes report the
- *   block and NEITHER marker may exist.
+ *   name with `rejected_unknown_tool` before dispatch, so BOTH the direct call
+ *   and the mounted tool command report the block and NEITHER marker may exist.
  * - Native-YOLO launch: no capability extension is loaded, so both routes
  *   execute and BOTH markers must exist.
  *

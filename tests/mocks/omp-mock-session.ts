@@ -37,7 +37,7 @@ import {
 } from "@utils/omp-native-cache.ts";
 import type { AgentConfig, ClientConfig, OmpPermissionMode } from "@acp/types.ts";
 import type { Config } from "../../src/types/config.ts";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   createMockAcpConnection,
   type MockAcpConnection,
@@ -79,10 +79,14 @@ export function mockOmpNativeCache(): OmpNativeCacheSelection {
   });
   const cache = ompNativeCacheDescriptor(cacheBase, platform, "development");
   const { exact } = ompNativeCacheExpectedAddons(platform);
-  const names = exact.length > 0 ? [...exact] : ["pi_natives.synthetic-linux-arm64.node"];
-  fs.mkdirSync(cache.versionDir, { recursive: true });
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const names = exact.length > 0
+    ? [...exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
   for (const name of names) {
-    fs.writeFileSync(join(cache.versionDir, name), "mock-native-payload");
+    const path = join(cache.versionDir, name);
+    fs.mkdirSync(dirname(path), { recursive: true });
+    fs.writeFileSync(path, "mock-native-payload");
   }
   fs.writeFileSync(
     cache.manifestPath,

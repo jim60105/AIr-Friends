@@ -1012,7 +1012,7 @@ test("ChatbotClient - sessionUpdate logs failed tool calls with details", async 
 
 // --- OMP native interruption classification (`classify-omp-interrupted-tool-updates`) ---
 //
-// Native shapes pinned from OMP v18.6.1 `agent-loop.ts` (forwarded verbatim on the
+// Native shapes pinned from OMP v19.4.1 `agent-loop.ts` (forwarded verbatim on the
 // ACP `tool_call_update.rawOutput` by `acp-event-mapper.ts`). Fixtures are sanitized
 // metadata examples, not user messages or credentials.
 

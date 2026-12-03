@@ -186,7 +186,7 @@ COPY --link --chown=0:0 --chmod=0755 scripts/omp/ ./scripts/omp/
 
 ########################################
 # OMP unpack stage
-# Official `omp` executable + notices, pinned by exact tag + per-arch SHA-256,
+# Official `omp` executable + license, pinned by exact tag + per-arch SHA-256,
 # mirroring the opencode-unpacker pattern (design §12, docs/agent/acp-engine.md).
 ########################################
 FROM base AS omp-unpacker
@@ -194,22 +194,21 @@ FROM base AS omp-unpacker
 ARG TARGETARCH
 
 # Pinned OMP version and per-arch SHA-256 checksums. The ACP contract shape the
-# adapter consumes is pinned to v18.6.1; tracking a moving tag would let an
-# upstream release silently change it. Bump deliberately and recompute ALL four
-# digests (executable x64/arm64 + LICENSE + THIRD-PARTY-NOTICES) against the
-# real assets before merging. The digests below are transcribed from the
-# approved design table; this change performs NO download — the first real-asset
-# verification is the user-owned image build (design §15), where a mismatch
-# fails the build closed at the checksum step (never installs). Verify with:
+# adapter consumes and the native payload layout it consumes are pinned to
+# v19.4.1; tracking a moving tag would let an upstream release silently change
+# either. Bump deliberately and recompute ALL three digests (executable
+# x64/arm64 + LICENSE) against the real assets before merging. The digests below
+# are the published release digests; a mismatch fails the build closed at the
+# checksum step (never installs). Verify with:
 #   curl -fsSL https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${OMP_ARCH} | sha256sum
-ARG OMP_VERSION=18.6.1
-ARG OMP_SHA256_X64=c92a6846d02984e84f07c6362d18add3783f528f494ffcf1e0f26e594f327463
-ARG OMP_SHA256_ARM64=cb7815330bb117877e4e133562ea82e3001ee470e47393552507b5a7f0407f4a
-# Official release notices from the SAME exact tag, verified before install and
+ARG OMP_VERSION=19.4.1
+ARG OMP_SHA256_X64=475506912c5973958ceafb8ccfb1a52ef0208a46eb37daf74b726d7faad0a9cc
+ARG OMP_SHA256_ARM64=6bedfa2586156e7afdea5885c994b4f46e9b60369cb044c67d7bdca8e36af320
+# Official release license from the SAME exact tag, verified before install and
 # installed under /licenses/omp/ (new subdir; the project's own /licenses/LICENSE
-# is untouched).
+# is untouched). Recent OMP releases stopped publishing a separate
+# THIRD-PARTY-NOTICES.txt asset; only the executable and LICENSE are fetched.
 ARG OMP_LICENSE_SHA256=16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63
-ARG OMP_NOTICES_SHA256=d0c2e7c05bb4d755044b13fa560be58d01ab7c980b87892400a979397e569a8b
 
 WORKDIR /omp
 
@@ -221,26 +220,22 @@ RUN case "${TARGETARCH}" in \
       *) echo "unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
     esac && \
     mkdir -p /omp/out /omp/licenses && \
-    # Deterministic release-download URLs for the exact tag: v18.6.1 publishes
-    # plain `omp-linux-x64` / `omp-linux-arm64`, LICENSE and
-    # THIRD-PARTY-NOTICES.txt names. This host is not the rate-limited
+    # Deterministic release-download URLs for the exact tag: v19.4.1 publishes
+    # plain `omp-linux-x64` / `omp-linux-arm64` and LICENSE (no separate
+    # THIRD-PARTY-NOTICES.txt asset). This host is not the rate-limited
     # api.github.com endpoint, so the build does not depend on an
     # unauthenticated release-listing request. The pinned digests remain the
     # fail-closed content check: a moved or tampered asset fails sha256sum.
     asset_url="https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-${OMP_ARCH}" && \
     license_url="https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/LICENSE" && \
-    notices_url="https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/THIRD-PARTY-NOTICES.txt" && \
     echo "downloading pinned OMP executable: ${asset_url}" && \
     curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors --retry-max-time 900 --connect-timeout 30 --max-time 900 \
       "${asset_url}" -o /tmp/omp.bin && \
     curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors --retry-max-time 900 --connect-timeout 30 --max-time 900 \
       "${license_url}" -o /tmp/LICENSE && \
-    curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors --retry-max-time 900 --connect-timeout 30 --max-time 900 \
-      "${notices_url}" -o /tmp/THIRD-PARTY-NOTICES.txt && \
     # Fail closed: every checksum verifies BEFORE any install/COPY consumption.
     echo "${OMP_SHA256}  /tmp/omp.bin" | sha256sum -c - && \
     echo "${OMP_LICENSE_SHA256}  /tmp/LICENSE" | sha256sum -c - && \
-    echo "${OMP_NOTICES_SHA256}  /tmp/THIRD-PARTY-NOTICES.txt" | sha256sum -c - && \
     # The next step RUNS this executable in-stage (the native-runtime preparation drives a
     # real, bounded `omp acp` initialize against it), but the download arrives mode 0644 and
     # `mv` preserves that mode. The final stage's `COPY --chmod=775` is what the DEPLOYED
@@ -248,8 +243,7 @@ RUN case "${TARGETARCH}" in \
     # after the checksum line above so unverified bytes are never marked executable.
     chmod 755 /tmp/omp.bin && \
     mv /tmp/omp.bin /omp/out/omp && \
-    mv /tmp/LICENSE /omp/licenses/LICENSE && \
-    mv /tmp/THIRD-PARTY-NOTICES.txt /omp/licenses/THIRD-PARTY-NOTICES.txt
+    mv /tmp/LICENSE /omp/licenses/LICENSE
 
 # Prepare the ONE shared OMP native runtime payload from the SAME checksum-verified
 # executable (design D1; `bun run prepare:omp-natives` is the same entry) and publish it
@@ -263,7 +257,7 @@ RUN case "${TARGETARCH}" in \
 # so the mount stays read-only and lock drift fails at that install layer. The Bun runtime
 # is already part of the base image, so no JavaScript runtime is installed by this step.
 # A separate layer keeps preparation re-runnable without touching the verified
-# executable/notices install above, and any change to the entry or its sources invalidates
+# executable/license install above, and any change to the entry or its sources invalidates
 # exactly this layer. Packaged as root here; the final stage installs the result under the
 # ordinary $UID:0 + 775 convention.
 RUN --mount=type=bind,from=build,src=/app,target=/build-src \
@@ -362,18 +356,17 @@ COPY --link --chown=$UID:0 --chmod=775 --from=opencode-unpacker /opencode/openco
 # steps).
 COPY --link --chown=$UID:0 --chmod=775 --from=omp-unpacker /omp/out/omp /usr/local/bin/omp
 
-# Copy official OMP notices (checksum-verified in the unpacker stage above)
+# Copy the official OMP license (checksum-verified in the unpacker stage above)
 # under the image's third-party license location, following the normal
 # $UID:0 + 775 license-packaging convention used for the project LICENSE.
 COPY --link --chown=$UID:0 --chmod=775 --from=omp-unpacker /omp/licenses/LICENSE /licenses/omp/LICENSE
-COPY --link --chown=$UID:0 --chmod=775 --from=omp-unpacker /omp/licenses/THIRD-PARTY-NOTICES.txt /licenses/omp/THIRD-PARTY-NOTICES.txt
 
 # Copy the prepared shared native runtime payload (extracted by the pinned, checksum-
 # verified executable in the unpacker stage above) to the same absolute image path the
 # launch resolver reads (`src/utils/omp-native-cache.ts`), under the ordinary $UID:0 + 775
 # install convention. Exactly ONE `{platform}` subtree is present, because the unpacker
-# stage prepared only its own target platform: the executable, LICENSE and
-# THIRD-PARTY-NOTICES installs above are unchanged.
+# stage prepared only its own target platform: the executable and LICENSE
+# installs above are unchanged.
 COPY --link --chown=$UID:0 --chmod=775 --from=omp-unpacker /opt/air/omp/native-cache /opt/air/omp/native-cache
 
 # Copy OpenCode configuration

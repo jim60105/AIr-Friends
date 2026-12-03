@@ -2,8 +2,8 @@
  * Official native `ExtensionAPI` registration for the pre-dispatch capability
  * callback.
  *
- * Pinned native contract (OMP v18.6.1 /
- * 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60, `extensibility/extensions/types.ts`):
+ * Pinned native contract (OMP v19.4.1 /
+ * 4d358eb90b1805528527240c7819dfe32edd3263, `extensibility/extensions/types.ts`):
  * `api.on("tool_call", handler)` registers a SYNCHRONOUS pre-dispatch handler
  * that receives `event.toolName` and may return `{block: true, reason}` to stop
  * the call before it executes. Nothing else is needed: the factory's return

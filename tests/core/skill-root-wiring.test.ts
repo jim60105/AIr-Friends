@@ -223,9 +223,15 @@ test("wiring identity - per-spawn and pooled connectors resolve the identical ro
   const platform = ompNativeCachePlatform();
   const cache = ompNativeCacheDescriptor(nativeCacheRoot, platform, "development");
   const { exact } = ompNativeCacheExpectedAddons(platform);
-  const addonNames = exact.length > 0 ? [...exact] : ["pi_natives.synthetic-linux-arm64.node"];
-  fs.mkdirSync(cache.versionDir, { recursive: true });
-  for (const name of addonNames) fs.writeFileSync(`${cache.versionDir}/${name}`, "fixture");
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const addonNames = exact.length > 0
+    ? [...exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
+  for (const name of addonNames) {
+    const path = `${cache.versionDir}/${name}`;
+    fs.mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+    fs.writeFileSync(path, "fixture");
+  }
   fs.writeFileSync(
     cache.manifestPath,
     serializeOmpNativeCacheManifest({

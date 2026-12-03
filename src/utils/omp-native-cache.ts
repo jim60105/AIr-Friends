@@ -10,7 +10,7 @@
 //   1. resolves ONE prepared payload per (pinned version, platform), published outside the
 //      backup data root and every agent workspace;
 //   2. connects each root's loader-supported `omp/natives` entry to that payload through an
-//      absolute symlink, so the loader appends `18.6.1` itself;
+//      absolute symlink, so the loader appends `19.4.1` itself;
 //   3. validates the payload (version/platform/expected addon files/executable identity)
 //      BEFORE the agent spawns, failing closed with a preparation remedy.
 //   4. owns the reserved backup SHAPES (`isReservedOmpNativeCachePath`,
@@ -41,7 +41,7 @@ const logger = createLogger("OmpNativeCache");
  * `Containerfile` `OMP_VERSION` pin and to `KNOWN_GOOD_OMP_MIN_VERSION`, but a SEPARATE
  * constant: the cache identity must never follow the `AGENT_OMP_MIN_VERSION` override.
  */
-export const OMP_NATIVE_CACHE_VERSION = "18.6.1";
+export const OMP_NATIVE_CACHE_VERSION = "19.4.1";
 
 /** Supported `(os, architecture)` identities, spelled `<os>-<arch>`. */
 export const OMP_NATIVE_CACHE_PLATFORMS = ["linux-x64", "linux-arm64"] as const;
@@ -71,22 +71,19 @@ export const OMP_NATIVE_CACHE_LOCK_NAME = ".prepare-omp-natives.lock";
 export const OMP_NATIVE_CACHE_STAGING_PREFIX = ".staging-omp-natives-";
 
 /**
- * The addon file names the pinned `linux-x64` executable extracts, as MEASURED by the
- * investigation (design "Investigation evidence and limits").
+ * The addon file layout the pinned executable extracts. Since OMP 19 the embedded addon is
+ * written into a content-addressed `embedded-<xxhash64>` subdirectory of the version
+ * directory (`natives/{version}/embedded-<hash>/pi_natives.<platform>.node`), and x64 ships
+ * ONE addon instead of the baseline/modern pair. The hash is a property of the release build,
+ * so both platforms require "exactly one addon matching the embedded layout", never a
+ * constant directory name.
  */
-export const OMP_NATIVE_CACHE_X64_ADDONS: readonly string[] = [
-  "pi_natives.linux-x64-baseline.node",
-  "pi_natives.linux-x64-modern.node",
-];
+export const OMP_NATIVE_CACHE_X64_ADDON_PATTERN =
+  /^embedded-[0-9a-f]+\/pi_natives\.linux-x64\.node$/;
 
-/**
- * The `linux-arm64` payload file pattern. The design records the arm64 file set as
- * NOT characterised (no arm64 execution was available during the investigation), while the
- * container-packaging delta spec requires "at least `pi_natives.linux-arm64.node`". The
- * pinned arm64 executable may therefore emit the plain name or baseline/modern variants, so
- * the requirement is "at least one arm64 addon", never an unverified exact name.
- */
-export const OMP_NATIVE_CACHE_ARM64_ADDON_PATTERN = /^pi_natives\..*linux-arm64.*\.node$/;
+/** The `linux-arm64` counterpart of {@link OMP_NATIVE_CACHE_X64_ADDON_PATTERN}. */
+export const OMP_NATIVE_CACHE_ARM64_ADDON_PATTERN =
+  /^embedded-[0-9a-f]+\/pi_natives\.[^/]*linux-arm64[^/]*\.node$/;
 
 /**
  * Per-platform SHA-256 of the official pinned standalone executable. Mirrors the
@@ -95,8 +92,8 @@ export const OMP_NATIVE_CACHE_ARM64_ADDON_PATTERN = /^pi_natives\..*linux-arm64.
  */
 export const OMP_NATIVE_CACHE_EXECUTABLE_SHA256: Readonly<Record<OmpNativeCachePlatform, string>> =
   Object.freeze({
-    "linux-x64": "c92a6846d02984e84f07c6362d18add3783f528f494ffcf1e0f26e594f327463",
-    "linux-arm64": "cb7815330bb117877e4e133562ea82e3001ee470e47393552507b5a7f0407f4a",
+    "linux-x64": "475506912c5973958ceafb8ccfb1a52ef0208a46eb37daf74b726d7faad0a9cc",
+    "linux-arm64": "6bedfa2586156e7afdea5885c994b4f46e9b60369cb044c67d7bdca8e36af320",
   });
 
 /** Resolve the supported cache identity for the running target. */
@@ -116,20 +113,20 @@ export function ompNativeCachePlatform(
 
 /** `{versionDir}`-relative names the pinned executable must have extracted for `platform`. */
 export function ompNativeCacheExpectedAddons(platform: OmpNativeCachePlatform): {
-  /** Names that must all be present (measured). */
+  /** Names that must all be present exactly (unused by the current embedded layout). */
   readonly exact: readonly string[];
   /** At least one listed file must match each pattern. */
   readonly atLeastOne: readonly RegExp[];
 } {
-  if (platform === "linux-x64") {
-    return { exact: OMP_NATIVE_CACHE_X64_ADDONS, atLeastOne: [] };
-  }
-  return { exact: [], atLeastOne: [OMP_NATIVE_CACHE_ARM64_ADDON_PATTERN] };
+  const pattern = platform === "linux-x64"
+    ? OMP_NATIVE_CACHE_X64_ADDON_PATTERN
+    : OMP_NATIVE_CACHE_ARM64_ADDON_PATTERN;
+  return { exact: [], atLeastOne: [pattern] };
 }
 
 /** One published payload file. */
 export interface OmpNativeCacheFileEntry {
-  /** Path relative to the extracted version directory (never contains a separator). */
+  /** Path relative to the extracted version directory (may contain the `embedded-<hash>/` segment). */
   readonly name: string;
   readonly size: number;
 }

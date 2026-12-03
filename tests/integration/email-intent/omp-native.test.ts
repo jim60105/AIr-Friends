@@ -8,7 +8,7 @@
 // - The MODEL is a mock: a test-owned loopback HTTP server serves the OpenAI
 //   chat-completions SSE shape and hands the agent a SCRIPTED plan of tool calls
 //   (read, bash, web_search, the deployment-extension fixture tool and the
-//   fixture's `xd://` device route). No paid or public provider is contacted and
+//   fixture's discoverable tool command). No paid or public provider is contacted and
 //   no model reasoning is exercised.
 // - The DISPATCH is real: the official pinned `omp` executable is spawned
 //   through the shipped profile factory (`createEmailIntentAgentConfig("omp",
@@ -40,7 +40,7 @@
 //   launch, so the model must see that bounded reason rather than an executed
 //   tool. Whether the pinned executable renders it verbatim is the open question
 //   this leg answers — it has NOT been executed in the environment that wrote it
-//   (no pinned 18.6.1 executable was available), so its first run is the
+//   (no pinned 19.4.1 executable was available), so its first run is the
 //   evidence, never this comment.
 // - No assertion here inspects engine sources or compares tool-result payload
 //   bytes. Assertions are about the requested operation, the denial the engine
@@ -84,7 +84,7 @@ const FIXTURE_MODELS_PATH = join(
 );
 
 /** The exact pinned release the profile's package pin describes. */
-const PINNED_OMP_VERSION = "18.6.1";
+const PINNED_OMP_VERSION = "19.4.1";
 
 /** Acceptance mode: every unavailable prerequisite becomes a named failure. */
 const ACCEPTANCE_MODE = process.env["EMAIL_INTENT_OMP_ACCEPTANCE"] === "1";
@@ -407,7 +407,7 @@ function runSyncProbe(command: string, args: readonly string[]): string | undefi
 /** The detected `omp --version` output, exactly as the installed binary prints it. */
 const OMP_VERSION_OUTPUT = runSyncProbe("omp", ["--version"]);
 
-/** True only for the exact pinned release (`omp/18.6.1`). */
+/** True only for the exact pinned release (`omp/19.4.1`). */
 const PINNED_BINARY_READY = (OMP_VERSION_OUTPUT ?? "").includes(PINNED_OMP_VERSION);
 
 /** The shipped generated extension bundle the profile's preflight requires. */
@@ -565,8 +565,8 @@ test.skipIf(!ACCEPTANCE_MODE)(
         { id: "call-exposed-tool", name: exposedTool, arguments: {} },
         {
           id: "call-mounted-tool",
-          name: "write",
-          arguments: { path: `xd://${mountedTool}`, content: "{}" },
+          name: "bash",
+          arguments: { command: mountedTool },
         },
       ];
 

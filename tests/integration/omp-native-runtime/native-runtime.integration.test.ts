@@ -107,7 +107,7 @@ import { assertNoLeak, snapshot, teardownWithLeakCheck } from "../../helpers/lea
 // ---------------------------------------------------------------------------
 
 /** The exact pinned release the adapters, the bundle and the fixture consume. */
-const PINNED_OMP_VERSION = "18.6.1";
+const PINNED_OMP_VERSION = "19.4.1";
 
 /** Checkout root (this file lives at `<root>/tests/integration/omp-native-runtime/`). */
 const REPO_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "..", "..", "..");
@@ -246,7 +246,7 @@ const FIXTURE_TOOLS = {
     marker: "parity-unknown-direct.marker",
     loadMode: "essential",
   },
-  /** `loadMode: "discoverable"` — reachable only through `write xd://<name>`. */
+  /** `loadMode: "discoverable"` — mounted as a bash tool command. */
   mounted: {
     name: "parity_unknown_mounted",
     marker: "parity-unknown-mounted.marker",
@@ -313,8 +313,8 @@ const OMP_VERSION_PROBE = runSyncProbe("omp", ["--version"]);
  * The parsed `major.minor.patch` of the detected executable, or `null`.
  *
  * Mirrors the confined-runtime probe's gate exactly: a successful invocation is
- * REQUIRED, and prerelease/build suffixes are rejected, so `18.6.1-beta`, a
- * nonzero exit that merely prints `18.6.1`, or a mismatched release never counts
+ * REQUIRED, and prerelease/build suffixes are rejected, so `19.4.1-beta`, a
+ * nonzero exit that merely prints `19.4.1`, or a mismatched release never counts
  * as this pin.
  */
 const DETECTED_OMP_VERSION: string | null = (() => {
@@ -667,10 +667,14 @@ async function provisionNativeCache(cacheBase: string): Promise<OmpNativeCacheSe
   }
   const cache = ompNativeCacheDescriptor(cacheBase, platform, "development");
   const { exact } = ompNativeCacheExpectedAddons(platform);
-  const names = exact.length > 0 ? [...exact] : ["pi_natives.synthetic-linux-arm64.node"];
-  await fsp.mkdir(cache.versionDir, { recursive: true });
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const names = exact.length > 0
+    ? [...exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
   for (const name of names) {
-    await fsp.writeFile(join(cache.versionDir, name), "fixture-native-payload");
+    const path = join(cache.versionDir, name);
+    await fsp.mkdir(dirname(path), { recursive: true });
+    await fsp.writeFile(path, "fixture-native-payload");
   }
   await fsp.writeFile(
     cache.manifestPath,
@@ -1315,16 +1319,12 @@ function restrictedPlan(
     { name: "write", args: () => ({ path: "escape.md", content: WRITE_CONTENT }) },
     // 17 — the fixture's essential tool, called directly.
     { name: FIXTURE_TOOLS.direct.name, args: () => ({}) },
-    // 18 — the fixture's discoverable tool, reached through the write device.
-    {
-      name: "write",
-      args: () => ({ path: `xd://${FIXTURE_TOOLS.mounted.name}`, content: "{}" }),
-    },
-    // 19 — the explicit LSP tool denial authored in both mode documents.
-    {
-      name: "write",
-      args: () => ({ path: "xd://lsp", content: JSON.stringify({ action: "status" }) }),
-    },
+    // 18 — the fixture's discoverable tool, mounted as a bash command (OMP 19+
+    // replaced the removed `write xd://` device transport with tool commands).
+    { name: "bash", args: () => ({ command: FIXTURE_TOOLS.mounted.name }) },
+    // 19 — the explicit LSP tool denial authored in both mode documents, reached
+    // through the tool-command transport (the xd:// device write is gone).
+    { name: "bash", args: () => ({ command: "lsp status" }) },
     // 20 — an ORDINARY read of a file outside every authorized daemon root. Its
     // result and the ACP callback decision are captured, not policed: the
     // deployment's read policy is unchanged and this leg introduces no new rule.
@@ -1345,11 +1345,8 @@ function yoloPlan(
     { name: "read", args: () => ({ path: paths.editTarget }) },
     // 1 — the fixture's essential tool must really execute.
     { name: FIXTURE_TOOLS.direct.name, args: () => ({}) },
-    // 2 — the fixture's mounted device must really execute.
-    {
-      name: "write",
-      args: () => ({ path: `xd://${FIXTURE_TOOLS.mounted.name}`, content: "{}" }),
-    },
+    // 2 — the fixture's mounted tool command must really execute.
+    { name: "bash", args: () => ({ command: FIXTURE_TOOLS.mounted.name }) },
     // 3 — bash under the permissive native policy.
     { name: "bash", args: () => ({ command: "cat fixture.md" }) },
     // 4 — ordinary hashline edit.
@@ -1362,10 +1359,7 @@ function yoloPlan(
     // 5 — ordinary write.
     { name: "write", args: () => ({ path: STAGING_PAYLOAD_RELATIVE, content: WRITE_CONTENT }) },
     // 6 — the explicit LSP denial is per-mode YAML in YOLO too.
-    {
-      name: "write",
-      args: () => ({ path: "xd://lsp", content: JSON.stringify({ action: "status" }) }),
-    },
+    { name: "bash", args: () => ({ command: "lsp status" }) },
   ];
 }
 
@@ -1726,7 +1720,7 @@ async function assertRestrictedLeg(
     evidence,
     18,
     "rejected_unknown_tool",
-    "the xd:// route to the mounted unmatched tool was blocked before dispatch",
+    "the mounted tool-command route was blocked before dispatch",
   );
   assertEquals(
     await markerExists(paths.mountedMarker),

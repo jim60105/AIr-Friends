@@ -13,7 +13,7 @@
 // is ever spawned.
 //
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   createAgentConfig,
   getSessionModeOverride,
@@ -86,25 +86,26 @@ function createTestConfig(overrides: Partial<Config> = {}): Config {
   } as Config;
 }
 
-/** Real fixture payload bytes (the pinned v18.6.1 binary is not installed here). */
+/** Real fixture payload bytes (the pinned v19.4.1 binary is not installed here). */
 const NATIVE_PAYLOAD_FIXTURE = "native-payload-fixture";
 
 /** The addon file names a complete fixture payload of `platform` publishes. */
 function fixtureAddonNames(platform: OmpNativeCachePlatform): string[] {
   const { exact } = ompNativeCacheExpectedAddons(platform);
   if (exact.length > 0) return [...exact];
-  // The arm64 set is a pattern requirement (the pinned arm64 names are
-  // uncharacterised); the fixture uses the container-packaging name.
-  return ["pi_natives.linux-arm64.node"];
+  // OMP 19+ extracts one addon under `embedded-<hash>`; the fixture uses that layout.
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  return [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
 }
 
 /** Write a COMPLETE fixture native payload for `platform` under `base`. */
 function writeNativeCachePayload(base: string, platform: OmpNativeCachePlatform): OmpNativeCache {
   const cache = ompNativeCacheDescriptor(base, platform, "development");
   const names = fixtureAddonNames(platform);
-  fs.mkdirSync(cache.versionDir, { recursive: true });
   for (const name of names) {
-    fs.writeFileSync(join(cache.versionDir, name), NATIVE_PAYLOAD_FIXTURE);
+    const path = join(cache.versionDir, name);
+    fs.mkdirSync(dirname(path), { recursive: true });
+    fs.writeFileSync(path, NATIVE_PAYLOAD_FIXTURE);
   }
   fs.writeFileSync(
     cache.manifestPath,
@@ -316,7 +317,7 @@ test("agent-factory omp - assembles both modes in per-spawn and pooled shapes", 
 
         // The reserved runtime entry is the SHARED prepared payload, not a
         // channel-local copy: the mode root's `omp/natives` is an absolute link
-        // to `{installRoot}/natives`, and the loader appends 18.6.1 itself.
+        // to `{installRoot}/natives`, and the loader appends 19.4.1 itself.
         const nativesLink = ompNativeCacheLinkPath(expectedBaseRoot, mode);
         assertEquals(nativesLink, join(xdgDataHome, "omp", "natives"), label);
         assert(fs.lstatSync(nativesLink).isSymbolicLink(), `${label}: natives must be a symlink`);

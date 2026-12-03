@@ -2,10 +2,10 @@
 //
 // Bootstrap compatibility check for the external OMP agent (package-pinned-omp-
 // runtime, design D6). Mirrors opencode-version.ts exactly: the Containerfile
-// pin (OMP_VERSION=18.6.1) is the prevention, this check is deliberately an
+// pin (OMP_VERSION=19.4.1) is the prevention, this check is deliberately an
 // OBSERVABILITY measure — WARN-only on non-OK, never blocks startup, never
 // throws, no download/upgrade side effect. The ACP contract shape the adapter
-// consumes is pinned to v18.6.1; the constant equals the pin so any environment
+// consumes is pinned to v19.4.1; the constant equals the pin so any environment
 // drift surfaces. Scoped divergence from OpenCode's check: bootstrap calls
 // verifyOmpVersion() only when the resolved agent type is `omp`, because `omp`
 // is absent-by-design on OpenCode-only installs and a permanent UNKNOWN warning
@@ -21,7 +21,7 @@ import type { ChildProcess } from "node:child_process";
  * shape the adapter consumes may differ. Overridable via
  * `AGENT_OMP_MIN_VERSION`.
  */
-export const KNOWN_GOOD_OMP_MIN_VERSION = "18.6.1";
+export const KNOWN_GOOD_OMP_MIN_VERSION = "19.4.1";
 
 /**
  * Timeout for the `omp --version` subprocess; a broken install must not
@@ -68,7 +68,7 @@ export function getMinimumOmpVersion(): string {
 
 /**
  * Parse a semver triple (`major.minor.patch`) from an arbitrary string
- * (e.g. "omp v18.6.1" or "18.6.1"). Returns null when no triple exists.
+ * (e.g. "omp/19.4.1", "omp v19.4.1" or "19.4.1"). Returns null when no triple exists.
  */
 export function parseOmpSemver(
   text: string,

@@ -81,7 +81,7 @@ check_tools() {
     esac
     test "$(opencode --version)" = "1.18.21"
     case "$(omp --version)" in
-      *18.6.1*) ;;
+      *19.4.1*) ;;
       *) echo "omp --version: $(omp --version)" >&2; exit 1 ;;
     esac
     case "$(node --version)" in

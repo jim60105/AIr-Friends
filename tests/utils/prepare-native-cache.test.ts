@@ -32,19 +32,17 @@ import { test } from "bun:test";
 import { makeTempDir, makeTempDirSync } from "../../src/utils/fs-compat.ts";
 
 /** The loader appends the package version beneath the linked `natives` directory. */
-const VERSION_DIR = "18.6.1";
-const X64_ADDONS = [
-  "pi_natives.linux-x64-baseline.node",
-  "pi_natives.linux-x64-modern.node",
-] as const;
+const VERSION_DIR = "19.4.1";
+/** OMP 19+ extracts ONE addon into a content-addressed `embedded-<hash>` subdirectory. */
+const X64_ADDON = "embedded-0123456789abcdef/pi_natives.linux-x64.node";
 
 /**
  * A stand-in for the pinned executable. `--version` reports the pin; `acp` performs the
- * loader's extraction into `$XDG_DATA_HOME/omp/natives/18.6.1` (tolerating a write-protected
+ * loader's extraction into `$XDG_DATA_HOME/omp/natives/19.4.1/embedded-<hash>` (tolerating a write-protected
  * payload, exactly as the real loader does), then answers the JSON-RPC request.
  */
 function stubSource(options: { version?: string; response?: string | null } = {}): string {
-  const version = options.version ?? "omp/18.6.1";
+  const version = options.version ?? "omp/19.4.1";
   const response = options.response === undefined
     ? JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } })
     : options.response;
@@ -56,16 +54,15 @@ if (mode === "--version") {
   console.log(${JSON.stringify(version)});
 } else if (mode === "acp") {
   const xdg = process.env["XDG_DATA_HOME"] ?? "";
-  const dir = xdg + "/omp/natives/18.6.1";
-  for (const name of ${JSON.stringify(X64_ADDONS)}) {
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      if (!(() => { try { return fs.statSync(dir + "/" + name).isFile(); } catch { return false; } })()) {
-        fs.writeFileSync(dir + "/" + name, "stub-addon");
-      }
-    } catch {
-      // Write-protected payload: the real loader tolerates this and loads existing files.
+  const dir = xdg + "/omp/natives/19.4.1";
+  try {
+    const path = dir + "/" + ${JSON.stringify(X64_ADDON)};
+    fs.mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+    if (!(() => { try { return fs.statSync(path).isFile(); } catch { return false; } })()) {
+      fs.writeFileSync(path, "stub-addon");
     }
+  } catch {
+    // Write-protected payload: the real loader tolerates this and loads existing files.
   }
   // Consume the request line before answering, as the real agent does.
   let buffer = "";
@@ -113,11 +110,11 @@ test("prepareOmpNativeCache - publishes the addon payload plus a sidecar manifes
 
     assertEquals(result.reused, false);
     assertEquals(result.payloadDir, `${env.cacheBase}/linux-x64/natives`);
-    assertEquals(result.manifest.files.map((file) => file.name).sort(), [...X64_ADDONS].sort());
-    assertEquals(result.manifest.version, "18.6.1");
+    assertEquals(result.manifest.files.map((file) => file.name).sort(), [X64_ADDON]);
+    assertEquals(result.manifest.version, "19.4.1");
     assertEquals(result.manifest.platform, "linux-x64");
     for (const file of result.manifest.files) {
-      const info = await fsp.stat(`${result.payloadDir}/18.6.1/${file.name}`);
+      const info = await fsp.stat(`${result.payloadDir}/19.4.1/${file.name}`);
       assertEquals(info.size, file.size, `${file.name} size matches the manifest`);
     }
 
@@ -138,12 +135,12 @@ test("prepareOmpNativeCache - a complete matching payload is reused without rewr
   const env = await makeStubEnv();
   try {
     const first = await prepareStub(env);
-    const before = await fsp.stat(`${first.payloadDir}/${VERSION_DIR}/${X64_ADDONS[0]}`);
+    const before = await fsp.stat(`${first.payloadDir}/${VERSION_DIR}/${X64_ADDON}`);
 
     const second = await prepareStub(env);
 
     assertEquals(second.reused, true);
-    const after = await fsp.stat(`${second.payloadDir}/${VERSION_DIR}/${X64_ADDONS[0]}`);
+    const after = await fsp.stat(`${second.payloadDir}/${VERSION_DIR}/${X64_ADDON}`);
     assertEquals(after.size, before.size);
     assertEquals(after.mtime?.getTime(), before.mtime?.getTime());
     assertEquals(after.ino, before.ino);
@@ -155,14 +152,15 @@ test("prepareOmpNativeCache - a complete matching payload is reused without rewr
 test("prepareOmpNativeCache - an incomplete destination is refused, never overwritten", async () => {
   const env = await makeStubEnv();
   try {
-    await fsp.mkdir(`${env.cacheBase}/linux-x64/${VERSION_DIR}`, { recursive: true });
-    await fsp.writeFile(`${env.cacheBase}/linux-x64/${VERSION_DIR}/${X64_ADDONS[0]}`, "short");
+    const addonPath = `${env.cacheBase}/linux-x64/${VERSION_DIR}/${X64_ADDON}`;
+    await fsp.mkdir(addonPath.slice(0, addonPath.lastIndexOf("/")), { recursive: true });
+    await fsp.writeFile(addonPath, "short");
 
     const error = await assertRejects(() => prepareStub(env), Error);
     assertStringIncludes(error.message, "Refusing to overwrite");
     // The half-written destination is untouched.
     assertEquals(
-      await fsp.readFile(`${env.cacheBase}/linux-x64/${VERSION_DIR}/${X64_ADDONS[0]}`, "utf8"),
+      await fsp.readFile(addonPath, "utf8"),
       "short",
     );
   } finally {
@@ -185,7 +183,7 @@ test("prepareOmpNativeCache - identity preflight fails closed on a wrong version
         }),
       Error,
     );
-    assertStringIncludes(error.message, "18.6.1");
+    assertStringIncludes(error.message, "19.4.1");
   } finally {
     await fsp.rm(wrongVersion.tempDir, { recursive: true });
   }
@@ -320,18 +318,20 @@ test("runAcpInitialize - an unspawnable executable fails closed instead of raisi
 });
 
 test("native payload helpers - expected addon sets and non-regular entries are enforced", async () => {
-  assertExpectedAddons("linux-x64", [...X64_ADDONS]);
+  assertExpectedAddons("linux-x64", [X64_ADDON]);
   const missing = (() => {
     try {
-      assertExpectedAddons("linux-x64", [X64_ADDONS[0]]);
+      assertExpectedAddons("linux-x64", ["notes.txt"]);
       return null;
     } catch (error) {
       return error as Error;
     }
   })();
   assertEquals(missing !== null, true);
-  assertStringIncludes(missing!.message, X64_ADDONS[1]);
-  assertExpectedAddons("linux-arm64", ["pi_natives.linux-arm64.node"]);
+  assertStringIncludes(missing!.message, "at least one file matching");
+  assertExpectedAddons("linux-arm64", [
+    "embedded-0123456789abcdef/pi_natives.linux-arm64.node",
+  ]);
 
   const tempDir = await makeTempDir();
   try {

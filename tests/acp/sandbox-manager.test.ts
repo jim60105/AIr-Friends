@@ -881,8 +881,12 @@ test.skipIf(!canConfineFilesystem() || confinementHostUnsupported())(
         "linux-x64",
         "natives",
       );
-      const payloadVersionDir = join(payloadDir, "18.6.1");
-      const payloadFile = join(payloadVersionDir, "pi_natives.linux-x64-modern.node");
+      const payloadVersionDir = join(payloadDir, "19.4.1");
+      const payloadFile = join(
+        payloadVersionDir,
+        "embedded-0123456789abcdef",
+        "pi_natives.linux-x64.node",
+      );
       const cacheHomeMarker = join(payloadCacheHome, "home-marker");
       const directories = [
         dirname(modelsFile),
@@ -896,6 +900,7 @@ test.skipIf(!canConfineFilesystem() || confinementHostUnsupported())(
       for (const directory of directories) {
         fs.mkdirSync(directory, { recursive: true });
       }
+      fs.mkdirSync(dirname(payloadFile), { recursive: true });
       const modelBytes = "model: deployment-authored";
       const siblingSentinel = "sibling-mode-sentinel";
       const skillInstruction = "trusted instruction";
@@ -933,10 +938,24 @@ test.skipIf(!canConfineFilesystem() || confinementHostUnsupported())(
         `printf '\\nskill_write_status=%s\\n' "$?"`,
         // The payload reads through the mode root's `natives` link, whose parent
         // path is re-bound after the mode-parent tmpfs shadow.
-        `cat '${join(nativeDataDir, "natives", "18.6.1", "pi_natives.linux-x64-modern.node")}'`,
+        `cat '${
+          join(
+            nativeDataDir,
+            "natives",
+            "19.4.1",
+            "embedded-0123456789abcdef",
+            "pi_natives.linux-x64.node",
+          )
+        }'`,
         `printf '\\npayload_read_status=%s\\n' "$?"`,
         `printf 'tampered' > '${
-          join(nativeDataDir, "natives", "18.6.1", "pi_natives.linux-x64-modern.node")
+          join(
+            nativeDataDir,
+            "natives",
+            "19.4.1",
+            "embedded-0123456789abcdef",
+            "pi_natives.linux-x64.node",
+          )
         }' 2>/dev/null`,
         `printf '\\npayload_write_status=%s\\n' "$?"`,
         `cat '${cacheHomeMarker}' 2>/dev/null`,

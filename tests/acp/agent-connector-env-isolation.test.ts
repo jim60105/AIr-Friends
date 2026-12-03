@@ -12,7 +12,7 @@
 import { assert, assertEquals } from "@std/assert";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "bun:test";
 import { createAgentProcess } from "../../src/acp/agent-process.ts";
 import { createAgentConfig } from "../../src/acp/agent-factory.ts";
@@ -92,13 +92,17 @@ function provisionNativeCache(base: string): OmpNativeCache {
   const platform = ompNativeCachePlatform();
   const cache = ompNativeCacheDescriptor(base, platform, "development");
   const expected = ompNativeCacheExpectedAddons(platform);
-  // The arm64 requirement is a pattern; the container-packaging name satisfies it.
-  const names = expected.exact.length > 0 ? [...expected.exact] : ["pi_natives.linux-arm64.node"];
+  // OMP 19+ extracts one addon under `embedded-<hash>`; the fixture spells that layout.
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const names = expected.exact.length > 0
+    ? [...expected.exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
 
-  mkdirSync(cache.versionDir, { recursive: true });
   const files = names.map((name) => {
+    const path = join(cache.versionDir, name);
+    mkdirSync(dirname(path), { recursive: true });
     const bytes = `fixture addon ${name}`;
-    writeFileSync(join(cache.versionDir, name), bytes);
+    writeFileSync(path, bytes);
     return { name, size: new TextEncoder().encode(bytes).length };
   });
   writeFileSync(

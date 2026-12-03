@@ -58,7 +58,7 @@ The system SHALL verify the installed OpenCode CLI version at bootstrap against 
 
 ### Requirement: Bootstrap OMP Version Compatibility Check
 
-The system SHALL verify the installed OMP CLI version at bootstrap against a known-good minimum — defaulting to the pinned image-intended version `18.6.1` — only when the resolved deployment agent type is `omp`, and SHALL surface a prominent, structured warning when the installed version is below it or cannot be determined.
+The system SHALL verify the installed OMP CLI version at bootstrap against a known-good minimum — defaulting to the pinned image-intended version `19.4.1` — only when the resolved deployment agent type is `omp`, and SHALL surface a prominent, structured warning when the installed version is below it or cannot be determined.
 
 #### Scenario: Installed version at or above the known-good minimum
 - **GIVEN** a mocked `omp --version` response reporting a version at or above the known-good minimum

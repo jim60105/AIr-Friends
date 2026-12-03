@@ -7,12 +7,12 @@
 // Everything here runs against REAL temporary directories and REAL symlinks:
 // identity resolution, the manifest contract, payload completeness, launch
 // preflight agreement, link installation and the end-to-end root preparation.
-// The pinned v18.6.1 payload bytes and the native acceptance legs are NOT
+// The pinned v19.4.1 payload bytes and the native acceptance legs are NOT
 // exercised: this host has no pinned executable, so fixture payloads stand in
 // for the prepared payload and no OMP process is ever spawned.
 
 import { assert, assertEquals, assertStringIncludes, assertThrows } from "@std/assert";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   assertOmpLaunchExecutableAgreement,
   assertOmpNativeCacheComplete,
@@ -27,7 +27,7 @@ import {
   OMP_NATIVE_CACHE_PAYLOAD_DIR_NAME,
   OMP_NATIVE_CACHE_STAGING_PREFIX,
   OMP_NATIVE_CACHE_VERSION,
-  OMP_NATIVE_CACHE_X64_ADDONS,
+  OMP_NATIVE_CACHE_X64_ADDON_PATTERN,
   ompDevelopmentNativeCacheBase,
   type OmpNativeCache,
   ompNativeCacheDescriptor,
@@ -53,13 +53,13 @@ import { isNotFoundError, makeTempDir, removePathSync } from "../../src/utils/fs
 /** Byte length of every fixture addon file (payload size is irrelevant here). */
 const FIXTURE_BYTES = 12;
 
-/** Names a COMPLETE payload of `platform` must publish. */
+/** Content-addressed directory the pinned executable uses for its ONE embedded addon. */
+const FIXTURE_EMBEDDED_HASH = "0123456789abcdef";
+
+/** Names a COMPLETE payload of `platform` must publish (one embedded addon). */
 function requiredAddonNames(platform: OmpNativeCachePlatform): string[] {
-  const { exact } = ompNativeCacheExpectedAddons(platform);
-  if (exact.length > 0) return [...exact];
-  // The arm64 set is a pattern requirement (the pinned arm64 names are
-  // uncharacterised), so the fixture uses the container-packaging name.
-  return ["pi_natives.linux-arm64.node"];
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  return [`embedded-${FIXTURE_EMBEDDED_HASH}/pi_natives.linux-${arch}.node`];
 }
 
 /** Run `body` against a fresh real temporary directory, always cleaning it up. */
@@ -98,6 +98,7 @@ function writePreparedPayload(
     const addons = options.addons ?? requiredAddonNames(platform);
     for (const name of addons) {
       const path = join(cache.versionDir, name);
+      fs.mkdirSync(dirname(path), { recursive: true });
       if (options.directories?.includes(name)) {
         fs.mkdirSync(path);
       } else {
@@ -139,7 +140,7 @@ test("ompNativeCachePlatform - maps the two supported targets and refuses the re
   assertThrows(() => ompNativeCachePlatform("aarch64", "darwin"), Error);
 });
 
-test("cache identity follows the 18.6.1 pin, never the AGENT_OMP_MIN_VERSION override", async () => {
+test("cache identity follows the 19.4.1 pin, never the AGENT_OMP_MIN_VERSION override", async () => {
   const original = process.env["AGENT_OMP_MIN_VERSION"];
   await withTempRoot((root) => {
     try {
@@ -147,11 +148,11 @@ test("cache identity follows the 18.6.1 pin, never the AGENT_OMP_MIN_VERSION ove
       // The operator override moves the bootstrap compatibility minimum...
       assertEquals(getMinimumOmpVersion(), "20.1.0");
       // ...but the cache identity stays pinned.
-      assertEquals(OMP_NATIVE_CACHE_VERSION, "18.6.1");
+      assertEquals(OMP_NATIVE_CACHE_VERSION, "19.4.1");
       const cache = writePreparedPayload(root, "linux-x64");
-      assertEquals(cache.version, "18.6.1");
-      assertEquals(cache.versionDir, resolve(join(root, "linux-x64", "natives", "18.6.1")));
-      assertEquals(assertOmpNativeCacheComplete(cache).version, "18.6.1");
+      assertEquals(cache.version, "19.4.1");
+      assertEquals(cache.versionDir, resolve(join(root, "linux-x64", "natives", "19.4.1")));
+      assertEquals(assertOmpNativeCacheComplete(cache).version, "19.4.1");
 
       // A payload prepared for the override version is NOT consumable.
       const overridden = writePreparedPayload(join(root, "override"), "linux-x64", {
@@ -191,29 +192,31 @@ test("published layout constants pin the image and development conventions", () 
   assertEquals(image.manifestPath.startsWith(`${image.payloadDir}/`), false);
 });
 
-test("ompNativeCacheExpectedAddons - exact x64 variants, one arm64 addon required", () => {
+test("ompNativeCacheExpectedAddons - one embedded addon per platform", () => {
   const x64 = ompNativeCacheExpectedAddons("linux-x64");
-  assertEquals(x64.exact, OMP_NATIVE_CACHE_X64_ADDONS);
-  assertEquals(x64.exact, [
-    "pi_natives.linux-x64-baseline.node",
-    "pi_natives.linux-x64-modern.node",
-  ]);
-  assertEquals(x64.atLeastOne, []);
+  assertEquals(x64.exact, []);
+  assertEquals(x64.atLeastOne.length, 1);
+  const x64Pattern = x64.atLeastOne[0];
+  assertEquals(x64Pattern, OMP_NATIVE_CACHE_X64_ADDON_PATTERN);
+  assert(x64Pattern.test("embedded-0123456789abcdef/pi_natives.linux-x64.node"));
+  assert(!x64Pattern.test("pi_natives.linux-x64.node"));
+  assert(!x64Pattern.test("embedded-0123456789abcdef/pi_natives.linux-arm64.node"));
+  assert(!x64Pattern.test("notes.txt"));
 
   const arm64 = ompNativeCacheExpectedAddons("linux-arm64");
   assertEquals(arm64.exact, []);
   assertEquals(arm64.atLeastOne.length, 1);
   const pattern = arm64.atLeastOne[0];
-  assert(pattern.test("pi_natives.linux-arm64.node"));
-  assert(pattern.test("pi_natives.linux-arm64-baseline.node"));
-  assert(pattern.test("pi_natives.linux-arm64-modern.node"));
-  assert(!pattern.test("pi_natives.linux-x64-modern.node"));
+  assert(pattern.test("embedded-0123456789abcdef/pi_natives.linux-arm64.node"));
+  assert(!pattern.test("embedded-0123456789abcdef/pi_natives.linux-x64.node"));
   assert(!pattern.test("notes.txt"));
 
-  assertEquals(missingExpectedAddons("linux-x64", [...x64.exact]), []);
-  assertEquals(missingExpectedAddons("linux-x64", [x64.exact[0]]), [x64.exact[1]]);
-  assertEquals(missingExpectedAddons("linux-arm64", ["pi_natives.linux-arm64.node"]), []);
-  const armMissing = missingExpectedAddons("linux-arm64", ["pi_natives.linux-x64-modern.node"]);
+  assertEquals(missingExpectedAddons("linux-x64", requiredAddonNames("linux-x64")), []);
+  const xMissing = missingExpectedAddons("linux-x64", [requiredAddonNames("linux-arm64")[0]]);
+  assertEquals(xMissing.length, 1);
+  assertStringIncludes(xMissing[0], "at least one file matching");
+  assertEquals(missingExpectedAddons("linux-arm64", requiredAddonNames("linux-arm64")), []);
+  const armMissing = missingExpectedAddons("linux-arm64", [requiredAddonNames("linux-x64")[0]]);
   assertEquals(armMissing.length, 1);
   assertStringIncludes(armMissing[0], "at least one file matching");
 });
@@ -458,7 +461,7 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
       assertEquals(manifest.platform, "linux-x64");
       assertEquals(
         manifest.files.map((file) => file.name).sort(),
-        [...OMP_NATIVE_CACHE_X64_ADDONS].sort(),
+        requiredAddonNames("linux-x64"),
       );
     });
   });
@@ -506,7 +509,7 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
       const error = assertThrows(() => assertOmpNativeCacheComplete(cache), Error);
       assertStringIncludes(error.message, "identity mismatch");
       assertStringIncludes(error.message, "18.6.0");
-      assertStringIncludes(error.message, "18.6.1");
+      assertStringIncludes(error.message, "19.4.1");
     });
   });
 
@@ -514,8 +517,8 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
     await withTempRoot((root) => {
       const cache = writePreparedPayload(root, "linux-x64", { manifestPlatform: "linux-arm64" });
       const error = assertThrows(() => assertOmpNativeCacheComplete(cache), Error);
-      assertStringIncludes(error.message, "linux-arm64 @ 18.6.1");
-      assertStringIncludes(error.message, "linux-x64 @ 18.6.1");
+      assertStringIncludes(error.message, "linux-arm64 @ 19.4.1");
+      assertStringIncludes(error.message, "linux-x64 @ 19.4.1");
     });
   });
 
@@ -532,11 +535,11 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
   test("expected addon file absent from the manifest", async () => {
     await withTempRoot((root) => {
       const cache = writePreparedPayload(root, "linux-x64", {
-        addons: [OMP_NATIVE_CACHE_X64_ADDONS[0]],
+        addons: ["notes.txt"],
       });
       const error = assertThrows(() => assertOmpNativeCacheComplete(cache), Error);
       assertStringIncludes(error.message, "is incomplete");
-      assertStringIncludes(error.message, OMP_NATIVE_CACHE_X64_ADDONS[1]);
+      assertStringIncludes(error.message, "at least one file matching");
       assertStringIncludes(error.message, cache.versionDir);
     });
   });
@@ -544,9 +547,10 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
   test("recorded file absent from disk", async () => {
     await withTempRoot((root) => {
       const cache = writePreparedPayload(root, "linux-x64");
-      removePathSync(join(cache.versionDir, OMP_NATIVE_CACHE_X64_ADDONS[0]));
+      const addon = requiredAddonNames("linux-x64")[0];
+      removePathSync(join(cache.versionDir, addon));
       const error = assertThrows(() => assertOmpNativeCacheComplete(cache), Error);
-      assertStringIncludes(error.message, OMP_NATIVE_CACHE_X64_ADDONS[0]);
+      assertStringIncludes(error.message, addon);
       assertStringIncludes(error.message, "wrong size");
       assertStringIncludes(error.message, `expected ${FIXTURE_BYTES} bytes`);
     });
@@ -554,14 +558,12 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
 
   test("recorded file size mismatch", async () => {
     await withTempRoot((root) => {
+      const addon = requiredAddonNames("linux-x64")[0];
       const cache = writePreparedPayload(root, "linux-x64", {
-        manifestFiles: [
-          { name: OMP_NATIVE_CACHE_X64_ADDONS[0], size: FIXTURE_BYTES },
-          { name: OMP_NATIVE_CACHE_X64_ADDONS[1], size: FIXTURE_BYTES + 1 },
-        ],
+        manifestFiles: [{ name: addon, size: FIXTURE_BYTES + 1 }],
       });
       const error = assertThrows(() => assertOmpNativeCacheComplete(cache), Error);
-      assertStringIncludes(error.message, OMP_NATIVE_CACHE_X64_ADDONS[1]);
+      assertStringIncludes(error.message, addon);
       assertStringIncludes(error.message, `expected ${FIXTURE_BYTES + 1} bytes`);
     });
   });
@@ -569,7 +571,7 @@ describe("assertOmpNativeCacheComplete - accepts a matching payload and names ev
   test("recorded entry is not a regular file", async () => {
     await withTempRoot((root) => {
       const cache = writePreparedPayload(root, "linux-x64", {
-        directories: [OMP_NATIVE_CACHE_X64_ADDONS[0]],
+        directories: [requiredAddonNames("linux-x64")[0]],
       });
       assertThrows(() => assertOmpNativeCacheComplete(cache), Error, "wrong size");
     });
@@ -596,20 +598,20 @@ test("assertOmpLaunchExecutableAgreement - pin agreement, absent probe, mismatch
   const cache = ompNativeCacheDescriptor("/cache", "linux-x64", "development");
 
   // Agreeing observations in either shape.
-  assertOmpLaunchExecutableAgreement(cache, "18.6.1");
-  assertOmpLaunchExecutableAgreement(cache, "omp v18.6.1");
-  assertOmpLaunchExecutableAgreement(cache, "omp 18.6.1 (linux-x64)");
+  assertOmpLaunchExecutableAgreement(cache, "19.4.1");
+  assertOmpLaunchExecutableAgreement(cache, "omp v19.4.1");
+  assertOmpLaunchExecutableAgreement(cache, "omp 19.4.1 (linux-x64)");
 
   // Absent probe (never run) and undeterminable probe (null) skip ONLY this
   // check — the payload identity check has already run in the preflight.
   assertOmpLaunchExecutableAgreement(cache, undefined);
   assertOmpLaunchExecutableAgreement(cache, null);
 
-  for (const version of ["18.6.0", "18.7.0", "19.0.0", "17.6.1"]) {
+  for (const version of ["18.6.1", "19.4.0", "19.3.9", "17.6.1"]) {
     const error = assertThrows(() => assertOmpLaunchExecutableAgreement(cache, version), Error);
     assertStringIncludes(error.message, "identity mismatch");
     assertStringIncludes(error.message, version);
-    assertStringIncludes(error.message, "18.6.1");
+    assertStringIncludes(error.message, "19.4.1");
     assertStringIncludes(error.message, ompNativeCachePrepareRemedy());
   }
 
@@ -939,7 +941,7 @@ test("prepareOmpNativeCacheRoot - installs the shared payload link over a temp p
       mode: "native-yolo",
       selection: {
         installRoot: join(installBase, platform),
-        launchExecutableVersion: "omp v18.6.1",
+        launchExecutableVersion: "omp v19.4.1",
       },
       forbiddenRoots: [],
     });

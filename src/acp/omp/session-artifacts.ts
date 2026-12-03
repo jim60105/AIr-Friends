@@ -9,7 +9,7 @@
  * cwd. A request path, a tool-output string, the Skill API session id, ambient
  * HOME and any caller-supplied artifact root confer nothing.
  *
- * The pinned native layout (OMP v18.6.1, revision 2a2c6dc) is:
+ * The pinned native layout (OMP v19.4.1, revision 4d358eb) is:
  *   <XDG_DATA_HOME>/omp/sessions/<cwdBucket>/<fileSafeISO>_<uuidv7>.jsonl
  * with the artifact directory exactly that journal path minus `.jsonl`. The cwd
  * bucket encoding is deliberately NOT reproduced: bucket directories are

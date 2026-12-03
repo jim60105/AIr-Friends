@@ -17,7 +17,7 @@
 // module's own published manifest contract, so no extraction ever runs.
 
 import { assert, assertEquals, assertMatch, assertThrows } from "@std/assert";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   createAgentConfig,
@@ -151,10 +151,12 @@ function provisionNativeCache(base: string): NativeCacheFixture {
   const expected = ompNativeCacheExpectedAddons(platform);
   // The platform identity is spelled `linux-arm64`; use it verbatim so the
   // arm64 pattern requirement is satisfied without a real binary.
-  const names = [...expected.exact, `pi_natives.fixture.${platform}.node`];
+  const names = [...expected.exact, `embedded-0123456789abcdef/pi_natives.${platform}.node`];
   const files = names.map((name) => {
+    const path = join(cache.versionDir, name);
+    fs.mkdirSync(dirname(path), { recursive: true });
     const bytes = `fixture addon ${name}`;
-    fs.writeFileSync(join(cache.versionDir, name), bytes);
+    fs.writeFileSync(path, bytes);
     return { name, size: bytes.length };
   });
   fs.writeFileSync(

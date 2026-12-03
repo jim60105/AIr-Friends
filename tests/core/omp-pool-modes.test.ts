@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertExists } from "@std/assert";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { SessionOrchestrator } from "@core/session-orchestrator.ts";
 import { AgentProcessPool, type PoolRunOptions } from "@core/agent-process-pool.ts";
 import { WorkspaceManager } from "@core/workspace-manager.ts";
@@ -987,7 +987,7 @@ async function exists(path: string): Promise<boolean> {
  * One REAL prepared-native fixture payload per test step, in its own temporary
  * directory (outside the step's data root, which the location guard forbids),
  * plus the internal selection seam that points the launch at it. The pinned
- * v18.6.1 executable is not installed here, so fixture bytes stand in; no OMP
+ * v19.4.1 executable is not installed here, so fixture bytes stand in; no OMP
  * process is spawned by these tests.
  */
 async function makePreparedNativeCache(): Promise<{
@@ -998,11 +998,15 @@ async function makePreparedNativeCache(): Promise<{
   const platform = ompNativeCachePlatform();
   const cache = ompNativeCacheDescriptor(join(root, "native-cache"), platform, "development");
   const { exact } = ompNativeCacheExpectedAddons(platform);
-  const names = exact.length > 0 ? [...exact] : ["pi_natives.linux-arm64.node"];
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const names = exact.length > 0
+    ? [...exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
   const payloadBytes = "native-payload-fixture";
-  await fsp.mkdir(cache.versionDir, { recursive: true });
   for (const name of names) {
-    await fsp.writeFile(join(cache.versionDir, name), payloadBytes);
+    const path = join(cache.versionDir, name);
+    await fsp.mkdir(dirname(path), { recursive: true });
+    await fsp.writeFile(path, payloadBytes);
   }
   await fsp.writeFile(
     cache.manifestPath,

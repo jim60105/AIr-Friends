@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "bun:test";
 import { makeTempDir } from "../../src/utils/fs-compat.ts";
 
-const RESERVED_ADDON_DIR = "xdg-data/omp/natives/18.6.1";
+const RESERVED_ADDON_DIR = "xdg-data/omp/natives/19.4.1";
 
 /** One reserved entry per real shape, including a multi-component pool key and root-level tmp. */
 const RESERVED_PATHS = [
@@ -117,10 +117,10 @@ function committedPaths(dataDir: string): string[] {
 test("isReservedOmpNativeCachePath - recognizes exactly the reserved shapes", () => {
   const reserved = [
     "omp-pools/discord:123/omp-agent/restricted/xdg-data/omp/natives",
-    "omp-pools/discord:123/omp-agent/native-yolo/xdg-data/omp/natives/18.6.1/a.node",
-    "omp-pools/memory-maintenance:discord/77/omp-agent/restricted/xdg-data/omp/natives/18.6.1/a.node",
+    "omp-pools/discord:123/omp-agent/native-yolo/xdg-data/omp/natives/19.4.1/a.node",
+    "omp-pools/memory-maintenance:discord/77/omp-agent/restricted/xdg-data/omp/natives/19.4.1/a.node",
     "tmp/omp-agent/native-yolo/xdg-data/omp/natives",
-    "workspaces/discord/123/tmp/omp-agent/restricted/xdg-data/omp/natives/18.6.1/a.node",
+    "workspaces/discord/123/tmp/omp-agent/restricted/xdg-data/omp/natives/19.4.1/a.node",
     "./omp-pools/discord:123/omp-agent/restricted/xdg-data/omp/natives/a.node",
     "omp-pools/discord:1\n2/omp-agent/restricted/xdg-data/omp/natives/a.node",
   ];

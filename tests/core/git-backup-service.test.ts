@@ -942,7 +942,7 @@ test("GitBackupService - email state, signed sent history and archive bytes are 
     await writeEmailDurableFiles(dataDir);
     // A reserved native-cache payload stays out of the index; email data is not affected.
     const reserved =
-      "omp-pools/email:hidden/omp-agent/restricted/xdg-data/omp/natives/18.6.1/x.node";
+      "omp-pools/email:hidden/omp-agent/restricted/xdg-data/omp/natives/19.4.1/x.node";
     await fsp.mkdir(`${dataDir}/${reserved.slice(0, reserved.lastIndexOf("/"))}`, {
       recursive: true,
     });

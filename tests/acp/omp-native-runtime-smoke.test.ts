@@ -72,7 +72,7 @@ import { makeTempDir } from "../../src/utils/fs-compat.ts";
 // ---------------------------------------------------------------------------
 
 /** The exact pinned release the adapters and the trusted extension consume. */
-const PINNED_OMP_VERSION = "18.6.1";
+const PINNED_OMP_VERSION = "19.4.1";
 
 /** Checkout root (this file lives at `<root>/tests/acp/`). */
 const REPO_ROOT = resolve(dirname(new URL(import.meta.url).pathname), "..", "..");
@@ -171,7 +171,7 @@ const OMP_VERSION_PROBE = runSyncProbe("omp", ["--version"]);
  * The parsed `major.minor.patch` of the detected executable, or `null`.
  *
  * Requires a successful invocation and rejects prerelease/build suffixes: the
- * pin is an exact release, so `18.6.1-beta` or a failed probe never counts.
+ * pin is an exact release, so `19.4.1-beta` or a failed probe never counts.
  */
 const DETECTED_OMP_VERSION: string | null = (() => {
   if (!OMP_VERSION_PROBE.ran || !OMP_VERSION_PROBE.success) return null;
@@ -299,13 +299,17 @@ function writeSyntheticNativeCachePayload(base: string): OmpNativeCache {
   const platform = ompNativeCachePlatform();
   const cache = ompNativeCacheDescriptor(base, platform, "development");
   const { exact } = ompNativeCacheExpectedAddons(platform);
-  // The arm64 requirement is a pattern (`pi_natives.*linux-arm64*.node`); this
-  // name satisfies it without a binary.
-  const names = exact.length > 0 ? [...exact] : ["pi_natives.synthetic-linux-arm64.node"];
-  fs.mkdirSync(cache.versionDir, { recursive: true });
+  // OMP 19+ requires one addon under `embedded-<hash>`; these names satisfy the
+  // pattern requirement without a binary.
+  const arch = platform === "linux-x64" ? "x64" : "arm64";
+  const names = exact.length > 0
+    ? [...exact]
+    : [`embedded-0123456789abcdef/pi_natives.linux-${arch}.node`];
   const files = names.map((name) => {
+    const path = join(cache.versionDir, name);
+    fs.mkdirSync(dirname(path), { recursive: true });
     const bytes = new TextEncoder().encode(`synthetic native stand-in ${name}`);
-    fs.writeFileSync(join(cache.versionDir, name), bytes);
+    fs.writeFileSync(path, bytes);
     return { name, size: bytes.byteLength };
   });
   fs.writeFileSync(

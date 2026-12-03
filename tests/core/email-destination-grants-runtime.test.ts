@@ -14,7 +14,7 @@
 // `tests/acp/email-intent-runtime.test.ts`.
 
 import { assert, assertEquals } from "@std/assert";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import type { EmailIntentProfileOptions } from "@acp/agent-factory.ts";
 import type { AgentConnectorOptions, AgentType } from "@acp/types.ts";
@@ -75,10 +75,12 @@ function provisionNativeCache(base: string): OmpNativeCache {
   // The arm64 requirement is a pattern (`pi_natives.*linux-arm64*.node`);
   // naming the fixture after the platform identity satisfies it without a
   // binary. The extra x64 name is harmless.
-  const names = [...expected.exact, `pi_natives.fixture.${platform}.node`];
+  const names = [...expected.exact, `embedded-0123456789abcdef/pi_natives.${platform}.node`];
   const files = names.map((name) => {
+    const path = join(cache.versionDir, name);
+    fs.mkdirSync(dirname(path), { recursive: true });
     const bytes = `fixture addon ${name}`;
-    fs.writeFileSync(join(cache.versionDir, name), bytes);
+    fs.writeFileSync(path, bytes);
     return { name, size: bytes.length };
   });
   fs.writeFileSync(

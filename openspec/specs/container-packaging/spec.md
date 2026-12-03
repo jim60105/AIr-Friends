@@ -1,13 +1,13 @@
 # container-packaging Specification
 
 ## Purpose
-Governs container-image packaging of external agent runtimes and deployment-owned artifacts: checksum-verified pinned executables and official notices, installation of the authored settings, prompt and generated extension artifacts at stable deployment paths under the image's ordinary install convention (without a physical trust authority or an internal artifact digest manifest), and the explicit resolution contract between development-tree paths and installed image paths.
+Governs container-image packaging of external agent runtimes and deployment-owned artifacts: checksum-verified pinned executables and the official license, installation of the authored settings, prompt and generated extension artifacts at stable deployment paths under the image's ordinary install convention (without a physical trust authority or an internal artifact digest manifest), and the explicit resolution contract between development-tree paths and installed image paths.
 
 ## Requirements
 
 ### Requirement: Pinned Official OMP Executable With Fail-Closed Checksum Verification
 
-The container image SHALL install the official OMP executable at an exact pinned release tag (`v18.6.1`) via an explicit build argument (`ARG OMP_VERSION`) with per-architecture SHA-256 checksum build arguments (`OMP_SHA256_X64`, `OMP_SHA256_ARM64`) whose defaults are the approved release digests, and SHALL complete checksum verification before any installation step consumes the bytes, with the executable installed at the contracted image path.
+The container image SHALL install the official OMP executable at an exact pinned release tag (`v19.4.1`) via an explicit build argument (`ARG OMP_VERSION`) with per-architecture SHA-256 checksum build arguments (`OMP_SHA256_X64`, `OMP_SHA256_ARM64`) whose defaults are the approved release digests, and SHALL complete checksum verification before any installation step consumes the bytes, with the executable installed at the contracted image path.
 
 #### Scenario: Exact-tag download with verified checksum precedes install
 - **GIVEN** a container build with the default or supplied `OMP_VERSION`
@@ -43,20 +43,20 @@ The container image SHALL install the official OMP executable at an exact pinned
 - **THEN** it SHALL select the unique asset matching the architecture's name prefix and SHALL pin its SHA-256 verbatim
 - **AND** any asset-name or content change under the same tag SHALL fail closed rather than install silently
 
-### Requirement: Official License and Third-Party Notices Installed and Verified
+### Requirement: Official License Installed and Verified
 
-The container image SHALL download the release's `LICENSE` and `THIRD-PARTY-NOTICES.txt` assets from the same exact version tag, verify each against its own SHA-256 build argument before installation, and install both under the image's third-party license location without displacing the project's existing license file.
+The container image SHALL download the release's `LICENSE` asset from the same exact version tag, verify it against its own SHA-256 build argument before installation, and install it under the image's third-party license location without displacing the project's existing license file.
 
-#### Scenario: Notices verified before install
-- **GIVEN** the OMP unpacker stage has fetched `LICENSE` and `THIRD-PARTY-NOTICES.txt`
+#### Scenario: License verified before install
+- **GIVEN** the OMP unpacker stage has fetched `LICENSE`
 - **WHEN** installation proceeds
-- **THEN** each file SHALL have passed its SHA-256 check first
+- **THEN** the file SHALL have passed its SHA-256 check first
 - **AND** a mismatch SHALL abort the build
 
 #### Scenario: Existing project license remains
 - **WHEN** the finished image is inspected
 - **THEN** the project's existing license file SHALL still be present at its current location
-- **AND** the OMP notices SHALL be installed alongside it under the license location
+- **AND** the OMP license SHALL be installed alongside it under the license location
 
 ### Requirement: Development-Path to Image-Path Resolution Contract
 
@@ -104,14 +104,14 @@ The OMP extension SHALL be built from the canonical source and frozen dependenci
 
 ### Requirement: OMP Artifact Installation Uses Existing Project Conventions
 
-OMP executable, authored configuration, prompt and generated extension installation SHALL follow the project’s existing OpenCode ownership/permission conventions. Artifact location SHALL remain a deployment path rather than a physical trust authority. Official notices SHALL remain packaged.
+OMP executable, authored configuration, prompt and generated extension installation SHALL follow the project’s existing OpenCode ownership/permission conventions. Artifact location SHALL remain a deployment path rather than a physical trust authority. The official license SHALL remain packaged.
 
 #### Scenario: Normal installation
 - **WHEN** the OMP image is built
 - **THEN** the pinned binary, authored mode/model files, prompt and native-loadable ESM artifact SHALL remain usable under normal project installation conventions.
 
 #### Scenario: Download protection retained
-- **WHEN** any executable or official notice download differs from its pinned SHA-256
+- **WHEN** any executable or official license download differs from its pinned SHA-256
 - **THEN** the build SHALL fail before installing or consuming those bytes.
 
 ### Requirement: Single Authored Skill Tree Shared By Every Agent
@@ -167,13 +167,13 @@ The container image SHALL package exactly one prepared OMP native runtime payloa
 - **GIVEN** a container build with the default or supplied `OMP_VERSION`
 - **WHEN** the OMP unpacker stage prepares the native payload
 - **THEN** it SHALL run the already checksum-verified executable through an ACP `initialize` handshake in a temporary HOME and cwd with an existing temporary XDG `omp` directory and without provider credentials
-- **AND** it SHALL require a successful initialize response and validate the extracted regular native addon files for the target platform before publishing anything, expecting `pi_natives.linux-x64-baseline.node` and `pi_natives.linux-x64-modern.node` on `linux-x64` and at least `pi_natives.linux-arm64.node` on `linux-arm64`
+- **AND** it SHALL require a successful initialize response and validate the extracted regular native addon files for the target platform before publishing anything, expecting ONE addon under `embedded-<hash>/` for the target platform (`pi_natives.linux-x64.node` on `linux-x64`, `pi_natives.linux-arm64.node` on `linux-arm64`)
 - **AND** an absent, failed or invalid handshake SHALL abort the build without publishing a payload
 
 #### Scenario: One payload per target platform
 - **WHEN** the finished image is inspected
 - **THEN** exactly one prepared native payload SHALL exist for the image's target platform under the contracted cache layout
-- **AND** the pinned executable, license and third-party notices SHALL remain installed unchanged
+- **AND** the pinned executable and license SHALL remain installed unchanged
 - **AND** no per-channel, per-mode or per-pool native copies SHALL be packaged
 
 #### Scenario: Only native bytes are published
@@ -194,7 +194,7 @@ The container image SHALL package exactly one prepared OMP native runtime payloa
 
 ### Requirement: OMP Native Runtime Cache Identity And Deployment Selection
 
-Prepared cache identity SHALL be the pinned executable version `18.6.1` combined with the target OS and architecture. An installed image cache root SHALL select image-deployment bytes, an incomplete installed root SHALL fail rather than fall back to development bytes, and selection SHALL come from the agent path module rather than an invented OMP cache environment variable.
+Prepared cache identity SHALL be the pinned executable version `19.4.1` combined with the target OS and architecture. An installed image cache root SHALL select image-deployment bytes, an incomplete installed root SHALL fail rather than fall back to development bytes, and selection SHALL come from the agent path module rather than an invented OMP cache environment variable.
 
 #### Scenario: Identity mismatch fails closed
 - **GIVEN** a resolved launch executable whose version or platform differs from the prepared cache identity
@@ -219,7 +219,7 @@ Prepared cache identity SHALL be the pinned executable version `18.6.1` combined
 #### Scenario: Development cache root
 - **GIVEN** no installed image cache root
 - **WHEN** the native cache is resolved
-- **THEN** the daemon-side development cache root `${XDG_CACHE_HOME:-$HOME/.cache}/air-friends/omp/{platform}/natives/18.6.1/` SHALL be selected
+- **THEN** the daemon-side development cache root `${XDG_CACHE_HOME:-$HOME/.cache}/air-friends/omp/{platform}/natives/19.4.1/` SHALL be selected
 
 #### Scenario: Canonical location guard
 - **GIVEN** a configured canonical cache location inside the backup data root or inside a configured user or shared workspace root

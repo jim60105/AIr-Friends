@@ -8,7 +8,7 @@
 //   - the local-architecture image is really built, the build really fails
 //     closed on a wrong executable checksum, and the built image really starts
 //     the pinned native runtime against its authored mode settings (plus its
-//     official notices, observed through the installed package).
+//     official license, observed through the installed package).
 //   - the generated trusted-extension bundle is really cut by the production
 //     bundler and really loaded (standalone under node, and through the
 //     delivered-artifact smoke suite).
@@ -153,7 +153,7 @@ test("omp-paths resolvers - fixture roots exercise both branches end-to-end", as
 // presence check alone would turn every push into two full image builds with a
 // different builder than the release pipeline uses.
 
-const PIN = "18.6.1";
+const PIN = "19.4.1";
 const IMAGE_TAG = "air-friends-omp-packaging-test";
 const REJECTED_IMAGE_TAG = "air-friends-omp-packaging-test-bad-checksum";
 const WRONG_EXECUTABLE_SHA256 = "0".repeat(64);
@@ -317,7 +317,7 @@ test.skipIf(!RUN_IMAGE_SCENARIO)(
     assertEquals(agentInfo.version, PIN, "the ACP agent answers with the pinned version");
 
     // Every installed artifact (authored settings, prompt, generated bundle,
-    // native model file) and both official notices are readable and non-empty
+    // native model file) and the official license are readable and non-empty
     // INSIDE the built image, and no JavaScript/Bun runtime was added for it.
     const installed = await podman([
       "run",
@@ -333,8 +333,7 @@ test.skipIf(!RUN_IMAGE_SCENARIO)(
         " /opt/air/omp/prompt/SYSTEM.md" +
         " /opt/air/omp/extension/index.js" +
         " /home/air/.omp/agent/models.yml" +
-        " /licenses/omp/LICENSE" +
-        " /licenses/omp/THIRD-PARTY-NOTICES.txt; do",
+        " /licenses/omp/LICENSE; do",
         '  test -s "$f" || { echo "missing or empty: $f" >&2; exit 1; }',
         "done",
         "for b in bun bunx; do",

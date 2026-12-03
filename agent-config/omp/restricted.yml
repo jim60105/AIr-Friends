@@ -1,5 +1,5 @@
 # Hand-authored native OMP settings for the restricted mode.
-# Pinned to official OMP v18.6.1 / 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60.
+# Pinned to official OMP v19.4.1 / 4d358eb90b1805528527240c7819dfe32edd3263.
 #
 # `tools.approvalMode: write` plus exact-name `tools.approval.<name>` entries:
 # every mapped native ability is allowed by name and the LSP tool is explicitly
