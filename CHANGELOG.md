@@ -7,17 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-03
+
 ### Added
-- Optional outbound message linting. Operators list absolute checker paths in `skills.outboundLint.checks`, the `AGENT_OUTBOUND_LINT_CHECKS` JSON-array environment variable, or the Helm value `outboundLintChecks` (the environment or chart value wins over YAML). Every check runs concurrently on the agent's staged payload file before `send-reply`, `edit-reply` or a `send-file` caption is delivered on Discord and Misskey. Checks run without a shell, with an empty environment and one 5 s deadline. A rejection returns `SKILL_OUTBOUND_LINT_REJECTED` with bounded diagnostics, an execution failure returns `SKILL_OUTBOUND_LINT_UNAVAILABLE`, and an unusable staged path returns `SKILL_OUTBOUND_PAYLOAD_INVALID`. The three covered skill scripts keep the payload file after a failed response so the agent can revise it in the same turn.
-- Added collocation checks (verb–object, verb–noun part of speech, classifier–noun) to the `chinese-content-writing-guideline` linter and skill
-- Added a dialogue and quoted-speech section to `writing-style-guideline` covering one-word replies, polarity echo, and maxim-closing turns
+
+- Every reply, reply edit and file caption sent to Discord or Misskey is now checked before delivery by three built-in checks: writing style, Chinese content writing, and Traditional Chinese conversion. No configuration is needed; the checks ship in the image under `/opt/air/outbound-lint`, owned by root so the agent cannot modify them.
+- Extra outbound checkers can be added with `skills.outboundLint.checks`, the `AGENT_OUTBOUND_LINT_CHECKS` JSON array, or the Helm value `outboundLintChecks`. The environment or chart value wins over the YAML file, and the chart refuses to render when both chart channels are set. Built-in checks always run first, in a fixed order; extra checks run concurrently afterwards, with no shell, an empty environment, and one shared 5 s deadline.
+- Rejected drafts come back with actionable feedback instead of being sent. A rejection reports `SKILL_OUTBOUND_LINT_REJECTED` with the finding's location, rule and fix, an execution failure reports `SKILL_OUTBOUND_LINT_UNAVAILABLE`, and an unusable staged file reports `SKILL_OUTBOUND_PAYLOAD_INVALID`; the whole rejection line is capped at 768 bytes. The agent keeps the staged text and can revise it in the same turn, and a `send-reply --accept-review` retry can acknowledge findings it has already judged without waiving other checker failures.
+- The Chinese writing checks now catch collocations (verb–object, verb–noun part of speech, classifier–noun), and the writing-style guide covers dialogue and quoted speech: one-word replies, polarity echo, and maxim-closing turns.
 
 ### Changed
-- The custom emoji catalog shows ready-to-paste message markup first, including static and animated Discord emoji. A separate `react:` value is provided when needed, and the catalog keeps the 50-entry cap and text budget.
-- Pruned the `agent-browser` skill to a single reference page and removed its bundled reference documents and shell templates
-- Chat turns now judge delivery from the owning session's confirmed reply, reaction and file receipts instead of channel-scoped ledgers, so a neighbouring turn cannot satisfy the response gate. Diagnostics preserve a recognized finding's location, rule and fix, with a 768-byte limit on the complete rejection line. When a reaction succeeds but the outbound checker rejects the staged text, the host allows exactly one same-session corrective text dispatch; a fenced, replaced, or already-dispatched turn gets no corrective prompt.
-- The Traditional Chinese outbound checker emits line-addressed findings. After judging its review findings, a `send-reply --accept-review` retry can acknowledge them without waiving other checker failures.
-- Relaxed the reply prompt reaction guidance: the agent may add at most one reaction and may react alongside a text reply, without requiring the reaction to precede delivery
+
+- The custom emoji catalog now shows ready-to-paste message markup first, including static and animated Discord emoji, with a separate `react:` value when the reaction differs or a restriction applies. The 50-entry cap and text budget are unchanged.
+- Replies, spontaneous posts, reminders, Web Chat and self-research notes now share one inlined Traditional Chinese composition guide, rather than restating it per prompt. A custom prompt tree that uses the bundled templates must ship the new `prompts/zhtw_prose_constraints.md` alongside them.
+- Reaction guidance is relaxed: the agent may add at most one reaction and may react alongside a text reply, in either order.
+- The Traditional Chinese checker reports line-addressed findings, so a rejection points at the exact line to fix.
+- The agent-browser skill shipped in the image is now a single reference page; its extra reference documents and shell templates are gone.
+- The bundled OMP engine is updated to 19.4.1. The bootstrap version warning now compares against 19.4.1; `AGENT_OMP_MIN_VERSION` still overrides it and the warning never blocks startup.
+
+### Fixed
+
+- Each turn's response is now judged by evidence from its own session. A reply, reaction or file send from a neighbouring turn no longer satisfies the response gate, so a turn that produced nothing is retried instead of silently passing. When a reaction succeeds but the checker rejects the draft text, the bot allows exactly one corrective text dispatch in that session; a turn that was fenced, replaced, or already delivered gets no corrective prompt.
+- Container builds no longer fail when the headless browser release lookup exhausts GitHub's anonymous API quota (HTTP 403). The resolve step accepts an optional GitHub token, confined to a step that runs no downloaded code, while the download-and-verify step refuses to start with a credential in scope.
+- Native (non-container) deployments can install the built-in checkers with `scripts/install-outbound-lint.sh`. The installation publishes a traversable root, serializes concurrent installs with a lock, refuses dangling symlink targets, moves exact paths, and keeps the previous installation recoverable when publishing fails.
+
+### Migration
+
+- Native and self-hosted OMP deployments must re-run `bun run prepare:omp-natives` with the 19.4.1 executable. The prepared payload now lives under `natives/19.4.1/embedded-<hash>/`, and a payload prepared from another version is rejected at startup.
+- Native systemd deployments must install the built-in outbound checkers from the release checkout while the service is stopped: `sudo sh scripts/install-outbound-lint.sh "$PWD"`. The host needs `bash`, GNU `grep` with `-P`, `awk`, coreutils and Python 3.
+- Custom prompt trees that reuse the bundled templates must add `prompts/zhtw_prose_constraints.md`.
+
 ## [0.38.0] - 2026-11-14
 
 ### Changed
@@ -1305,7 +1324,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-[Unreleased]: https://github.com/jim60105/AIr-Friends/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/jim60105/AIr-Friends/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/jim60105/AIr-Friends/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/jim60105/AIr-Friends/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/jim60105/AIr-Friends/compare/v0.36.1...v0.37.0
 [0.36.1]: https://github.com/jim60105/AIr-Friends/compare/v0.36.0...v0.36.1
