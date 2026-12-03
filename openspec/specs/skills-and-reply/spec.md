@@ -1282,24 +1282,23 @@ Skill-handoff acceptance SHALL assert consumer-visible authorization, side effec
 
 ### Requirement: Reaction Recipes Use the Platform Reaction Value
 
-The `react-message` skill instructions SHALL use the first value in the selected custom emoji row as the exact platform-provided `--emoji` argument. Recipes SHALL exclude row annotations and any separate text value and SHALL preserve direct Unicode-character usage.
+The `react-message` recipes SHALL pass the exact platform reaction value to `--emoji`: the value following the final ` | react: ` separator without restriction annotations, or the lone value for an unrestricted shared row.
 
 #### Scenario: Discord custom reaction
-- **GIVEN** compact Discord rows for a static and an animated emoji
+- **GIVEN** text-first catalog rows for static and animated Discord emoji
 - **WHEN** the documented recipes are followed
-- **THEN** `--emoji` SHALL receive the actual `name:id` from each selected row verbatim
-- **AND** the argument SHALL exclude `(animated)`, any explicit text override and restriction annotations
+- **THEN** `--emoji` SHALL receive each selected row's exact `name:id` without message markup or restriction annotations
 
 #### Scenario: Misskey custom reaction
-- **GIVEN** a Misskey `:name:` in the custom emoji catalog
+- **GIVEN** an unrestricted Misskey row with one shared `:name:` value
 - **WHEN** the documented Misskey recipe is followed
-- **THEN** `--emoji` SHALL receive the actual `:name:` verbatim without converting it to Discord syntax
+- **THEN** `--emoji` SHALL receive that value verbatim without converting it to Discord syntax
 
 #### Scenario: Unicode and restrictions remain intact
-- **WHEN** the recipe describes Unicode reactions and restricted custom reactions
-- **THEN** a Unicode reaction SHALL use the character itself without a corresponding custom emoji row
+- **WHEN** the documented Unicode recipe is followed
+- **THEN** `--emoji` SHALL receive the Unicode emoji itself without a corresponding custom emoji row
 - **AND** the instructions SHALL retain optional use at most once and say to skip discovery rather than delay a planned text reply
-- **AND** copying the supplied reaction value SHALL leave platform restrictions in force
+- **AND** supplying the exact reaction value from a restricted row SHALL leave platform restrictions in force
 
 ### Requirement: File Recipes Address Existing Nested Workspace Files
 

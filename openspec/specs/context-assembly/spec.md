@@ -247,26 +247,26 @@ Context estimates SHALL include rendered quoted data, attribution, warning bound
 
 ### Requirement: Compact Custom Emoji Catalog
 
-The system SHALL render available custom emojis under `## Available Custom Emojis` with one shared legend and one plain row per admitted entry. Each row SHALL begin with the exact platform reaction value and encode the exact text value. Only complete rows SHALL be admitted.
+The system SHALL render available custom emojis under `## Available Custom Emojis` with one shared legend and one complete plain row per admitted entry. Each row SHALL begin with the exact platform text value.
 
 #### Scenario: The shared legend distinguishes reactions, text and Unicode
-- **WHEN** the catalog is emitted
-- **THEN** the legend SHALL limit custom emoji to the listed entries and state that Unicode emoji need no entry
-- **AND** it SHALL direct copying the first value verbatim to `react-message --emoji` when reacting is available, excluding annotations
-- **AND** it SHALL distinguish literal shared text, the static and animated Discord wrappers, and a literal text override
+- **WHEN** a catalog with one or more groups is emitted
+- **THEN** a single shared legend SHALL precede the rows and describe inline values, reaction values and Unicode as separate uses
+- **AND** it SHALL restrict inline custom emoji to the listed entries and state that Unicode needs no listing
+- **AND** it SHALL direct copying the text before the final ` | react: ` as inline text and, when reacting is available, the value after it for `--emoji` without its note
+- **AND** a lone value SHALL work for both uses
 
 #### Scenario: Discord wrappers shorten without changing the reaction value
-- **GIVEN** a Discord-shaped reaction key and its exact static or animated text wrapper
+- **GIVEN** Discord entries with static and animated markup
 - **WHEN** the catalog is rendered
-- **THEN** the row SHALL begin with the verbatim `name:id` and omit the redundant wrapper
-- **AND** only the animated wrapper SHALL add `(animated)`, based on the supplied text value
+- **THEN** each row SHALL begin with its exact `<:name:id>` or `<a:name:id>` markup
+- **AND** its exact `name:id` reaction value SHALL follow ` | react: `
 
 #### Scenario: Equal values share the row and overrides stay literal
-- **GIVEN** equal adapter values or a text value that does not match the corresponding Discord wrapper
+- **GIVEN** unrestricted entries with shared or different platform values
 - **WHEN** the catalog is rendered
-- **THEN** an unambiguous shared value such as `:name:` SHALL appear once
-- **AND** an unequal text value without an exact wrapper match or an equal Discord-shaped value SHALL appear verbatim after ` | text: `
-- **AND** all text after that separator SHALL remain literal, including any suffix that looks like a reaction restriction
+- **THEN** an entry with shared values SHALL emit the value once
+- **AND** an entry with different values SHALL emit the exact text and reaction values separated by ` | react: `, preserving any embedded separator, whitespace or restriction-like suffix in the text before the final separator
 
 #### Scenario: Group order and duplicate names survive
 - **GIVEN** a catalog with interleaved categories and multiple entries with the same name and different IDs
@@ -277,13 +277,14 @@ The system SHALL render available custom emojis under `## Available Custom Emoji
 #### Scenario: Restrictions annotate the reaction value
 - **GIVEN** entries with sensitivity, nonempty role limits, both, or neither
 - **WHEN** the catalog is rendered
-- **THEN** the reaction value and any animation marker SHALL be followed by ` (reaction restricted: sensitive)`, ` (reaction restricted: role-restricted)` or ` (reaction restricted: sensitive, role-restricted)` as applicable, ahead of any text override
+- **THEN** a restricted entry SHALL include ` | react: ` and the exact reaction value even if both values are equal
+- **AND** the reaction value SHALL be followed by ` (reaction restricted: sensitive)`, ` (reaction restricted: role-restricted)` or ` (reaction restricted: sensitive, role-restricted)` as applicable
 - **AND** `localOnly` and an empty role list alone SHALL produce no restriction annotation
 
 #### Scenario: Reply budget admits a whole row with its overhead or omits it
 - **GIVEN** a reply or lurk reply with budget remaining after mandatory content and conversation
 - **WHEN** custom emoji rows are admitted
-- **THEN** their admission SHALL charge the emitted section heading, legend, separators, category headings and complete rows with the existing token estimator
+- **THEN** admission SHALL charge the emitted section heading, legend, separators, category headings and complete rows with the existing token estimator
 - **AND** a group that contributes no row SHALL have no heading
 - **AND** if the catalog is empty or no row fits, the entire section SHALL be absent
 
