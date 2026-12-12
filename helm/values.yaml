@@ -428,7 +428,8 @@ extraEnv: []
 # Persistent volume for bot data (workspaces and memory)
 persistence:
   enabled: true
-  storageClass: 'openebs-jiva-csi-default'
+  # -- StorageClass for the PVC. Empty uses the cluster default StorageClass.
+  storageClass: ''
   accessModes:
     - ReadWriteOnce
   size: 200Mi
