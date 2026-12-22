@@ -23,7 +23,11 @@ AIr-Friends 內建一組開箱即用的專屬技能（Skills），存放於專�
 | `list-reminders` | `skills/list-reminders/scripts/list-reminders.ts` | 列出使用者的提醒清單 |
 | `send-file` | `skills/send-file/scripts/send-file.ts` | 傳送檔案至對話頻道 |
 
-提醒相關的三個技能需設定 `reminders.enabled`，`send-file` 需設定 `skills.sendFile.enabled`，否則不會註冊。另有兩個由代理人自行使用的技能，不含獨立腳本。
+提醒相關的三個技能需設定 `reminders.enabled`，`send-file` 需設定 `skills.sendFile.enabled`，否則不會註冊。
+
+`send-file` 傳送至 Discord 與 Misskey 的 PNG、JPEG、AVIF 靜態圖片會先轉為無損 WebP，並將 Stable Diffusion 生成資訊寫入 EXIF 的 `UserComment`。動畫圖片與電子郵件附件不轉換；轉換失敗、逾時或超出大小上限時，會傳送原始檔案。
+
+另有兩個由代理人自行使用的技能，不含獨立腳本。
 
 | 技能名稱 | 說明 |
 | :--- | :--- |

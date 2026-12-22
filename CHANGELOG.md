@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- PNG, JPEG and AVIF images sent with `send-file` to Discord or Misskey are now converted to lossless WebP, with Stable Diffusion generation data copied into the EXIF `UserComment` so stable-diffusion-webui and Civitai can still read it. Animated images, email attachments, and images that cannot be converted in time or within the size limits are sent unchanged.
+
 ## [0.39.0] - 2026-12-03
 
 ### Added

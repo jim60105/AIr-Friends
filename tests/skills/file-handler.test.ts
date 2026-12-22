@@ -827,3 +827,42 @@ test("FileHandler - the checker receives exactly the staged caption bytes", asyn
     await fsp.rm(dir, { recursive: true });
   }
 });
+
+test("FileHandler - converts images for Discord and Misskey, never for email", async () => {
+  for (const platform of ["discord", "misskey", "email"]) {
+    const { dir, workspace } = await makeTempWorkspace();
+    try {
+      await fsp.writeFile(join(dir, "art.png"), "original");
+      const capture: CapturedSendFile[] = [];
+      const adapter = createMockPlatformAdapter(undefined, capture);
+      Object.assign(adapter, { platform });
+      const limits: Array<{ maxFileBytes: number; maxTotalBytes: number }> = [];
+      const handler = new FileHandler(
+        { enabled: true, maxFileSizeMb: 2, maxTotalSizeMb: 3 },
+        undefined,
+        (files, options) => {
+          limits.push(options);
+          return Promise.resolve(files.map(() => ({
+            content: new Uint8Array([1]),
+            fileName: "art.webp",
+          })));
+        },
+      );
+
+      const result = await handler.handleSendFile(
+        { filePaths: ["art.png"] },
+        createContext(adapter, undefined, workspace),
+      );
+
+      assertEquals(result.success, true);
+      const converts = platform !== "email";
+      assertEquals(capture[0].files[0].fileName, converts ? "art.webp" : "art.png");
+      assertEquals(
+        limits,
+        converts ? [{ maxFileBytes: 2 * 1024 * 1024, maxTotalBytes: 3 * 1024 * 1024 }] : [],
+      );
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  }
+});

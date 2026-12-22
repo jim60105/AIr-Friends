@@ -9,6 +9,7 @@ import type { SendFilePayload } from "../types/platform.ts";
 import type { SendFileSkillConfig } from "../types/config.ts";
 import { isOutboundLintPlatform, stripXmlTags, unescapeNewlines } from "./reply-handler.ts";
 import type { OutboundLint } from "./outbound-lint.ts";
+import { convertOutboundImages } from "./outbound-image.ts";
 import { sessionStagingDir } from "@core/session-staging.ts";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -27,6 +28,7 @@ export class FileHandler {
   constructor(
     private readonly config: SendFileSkillConfig,
     private readonly outboundLint?: OutboundLint,
+    private readonly convertImages: typeof convertOutboundImages = convertOutboundImages,
   ) {}
 
   handleSendFile: SkillHandler = async (
@@ -74,6 +76,7 @@ export class FileHandler {
     //    (traversal, boundary incl. symlink escape, extension) and stat'ed
     //    BEFORE any bytes are read.
     const validated: Array<{ filePath: string; fullPath: string }> = [];
+    const maxFileSizeMb = this.config.maxFileSizeMb ?? 25;
     let totalBytes = 0;
     for (const filePath of filePaths) {
       // Path security validation (lexical)
@@ -121,11 +124,10 @@ export class FileHandler {
 
       // Per-file size limit
       const fileSizeMb = size / (1024 * 1024);
-      const maxSizeMb = this.config.maxFileSizeMb ?? 25;
-      if (maxSizeMb > 0 && fileSizeMb > maxSizeMb) {
+      if (maxFileSizeMb > 0 && fileSizeMb > maxFileSizeMb) {
         return {
           success: false,
-          error: `File size ${fileSizeMb.toFixed(2)} MB exceeds limit of ${maxSizeMb} MB`,
+          error: `File size ${fileSizeMb.toFixed(2)} MB exceeds limit of ${maxFileSizeMb} MB`,
         };
       }
 
@@ -175,7 +177,7 @@ export class FileHandler {
     }
 
     // 7. Read all files (still before any platform call — preflight all-or-nothing)
-    const files: SendFilePayload[] = [];
+    let files: SendFilePayload[] = [];
     for (const { filePath, fullPath } of validated) {
       try {
         const fileContent = await fsp.readFile(fullPath);
@@ -196,7 +198,17 @@ export class FileHandler {
       }
     }
 
-    // 8. Send files via platform adapter
+    // 8. Discord and Misskey receive images as lossless WebP with their
+    //    generation data preserved. Email attachments are sent as they are.
+    const platform = context.platformAdapter.platform;
+    if (platform === "discord" || platform === "misskey") {
+      files = await this.convertImages(files, {
+        maxFileBytes: maxFileSizeMb * 1024 * 1024,
+        maxTotalBytes: maxTotalMb * 1024 * 1024,
+      });
+    }
+
+    // 9. Send files via platform adapter
     const result = await context.platformAdapter.sendFile(
       context.channelId,
       files,
@@ -222,7 +234,7 @@ export class FileHandler {
       };
     }
 
-    // 9. Update metrics (once per delivered file). Session response state
+    // 10. Update metrics (once per delivered file). Session response state
     //    (fileSent) is marked by the Skill API server per session.
     filesSentTotal.labels(context.workspace.components.platform).inc(deliveredCount);
 

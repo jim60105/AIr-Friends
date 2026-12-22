@@ -913,6 +913,38 @@ The `send-file` skill SHALL support sending multiple files in one invocation: th
 - **THEN** the `airfriends_files_sent_total` metric SHALL be incremented once per delivered file
 - **AND** it SHALL NOT be incremented once per call
 
+### Requirement: Send-File Lossless WebP Images
+
+On Discord and Misskey, the `send-file` skill SHALL convert still PNG, JPEG and AVIF files to lossless WebP after reading the batch and before calling the platform adapter, and SHALL preserve Stable Diffusion generation data. Conversion SHALL be best effort: it SHALL NOT cause an otherwise deliverable file to be rejected or dropped.
+
+#### Scenario: Image converted with lossless parameters
+- **GIVEN** a `send-file` invocation with `filePaths: ["art.png"]` on a Discord or Misskey channel
+- **WHEN** the handler executes
+- **THEN** the image SHALL be encoded by ImageMagick with `-quality 100 -define webp:lossless=true`
+- **AND** the adapter SHALL receive the converted bytes under the name `art.webp`
+
+#### Scenario: Generation data copied
+- **GIVEN** a source image carrying Stable Diffusion generation data
+- **WHEN** it is converted
+- **THEN** ExifTool SHALL copy `PNG:Parameters` of a PNG source, or `UserComment` of a JPEG or AVIF source, into `UserComment` of the WebP file
+- **AND** a source without generation data SHALL still be converted
+
+#### Scenario: Conversion failure sends the original
+- **GIVEN** an image whose conversion or metadata copy fails or exceeds the shared 15 second batch deadline
+- **WHEN** the handler executes
+- **THEN** that file SHALL be sent with its original bytes and name
+- **AND** the other files of the batch SHALL be unaffected
+
+#### Scenario: Oversized result sends the original
+- **GIVEN** a converted image that is larger than its source
+- **WHEN** it exceeds 10 MiB or `maxFileSizeMb`, or makes the batch exceed `maxTotalSizeMb`
+- **THEN** the original file SHALL be sent
+
+#### Scenario: Files outside the conversion scope are untouched
+- **GIVEN** an email session, an animated PNG, a file already in WebP format, or a file whose bytes do not match a supported image format
+- **WHEN** the handler executes
+- **THEN** the file SHALL be sent unchanged
+
 ### Requirement: Send-File Response Tracking
 
 The system SHALL track successful `send-file` calls as session responses: `SessionRegistry` SHALL maintain a per-session `fileSent` flag (initialized `false`) with `markFileSent(sessionId)` and `hasFileSent(sessionId)`, and the orchestrator SHALL treat the agent as responded when `replySent || reactionSent || fileSent || emailSubmitted` is true.
