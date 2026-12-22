@@ -170,6 +170,12 @@ interface SmtpConnectionLike {
    * (`tlsSocket.socket ?? socket`); `undefined` while a connect is still resolving.
    */
   readonly _socket?: { destroy(): void; socket?: { destroy(): void } };
+  /**
+   * Reply text received without its line ending. nodemailer reports an unfinished reply on
+   * its error only when it is a 4xx/5xx, so an unfinished `250` is readable only here.
+   * `lastServerResponse` is no substitute: with PIPELINING it can hold an envelope reply.
+   */
+  readonly _remainder?: unknown;
 }
 
 /** Fields nodemailer reports for a completed envelope transaction. */
@@ -198,6 +204,21 @@ function stageOutcome(
   const { promise, resolve } = Promise.withResolvers<{ err: unknown } | { done: true }>();
   run((err) => resolve(err ? { err } : { done: true }));
   return promise;
+}
+
+/** Evidence of a reply that was cut off before its line ending; never exposes its text. */
+interface UnfinishedReply {
+  responseCode?: number;
+}
+
+/** Read the reply left unfinished on a connection, if any. */
+function readUnfinishedReply(connection: SmtpConnectionLike): UnfinishedReply | undefined {
+  const remainder = connection._remainder;
+  if (typeof remainder !== "string" || remainder.trim() === "") {
+    return undefined;
+  }
+  const code = /^(\d{3})(?:[ -]|$)/.exec(remainder.trim())?.[1];
+  return code === undefined ? {} : { responseCode: Number(code) };
 }
 
 /** Read only the safe, non-textual fields of a nodemailer error. */
@@ -345,24 +366,34 @@ export class EmailSmtpClient implements SmtpTransport {
     // Bridge nodemailer's event-based failures into the awaited submission: `onError`
     // emits `error` and closes the socket without invoking a pending stage callback.
     connection.on("error", (err) => {
-      record(this.classifyFailure(err, stage, startedAt, sizeBytes, envelope.to));
+      record(
+        this.classifyFailure(
+          err,
+          stage,
+          startedAt,
+          sizeBytes,
+          envelope.to,
+          readUnfinishedReply(connection),
+        ),
+      );
     });
     connection.on("end", () => {
-      record(
-        stage === "send"
-          ? this.failureResult(
-            SmtpDiagnosticCode.CONNECTION_LOST,
-            "unknown",
-            startedAt,
-            sizeBytes,
-          )
-          : this.failureResult(
-            SmtpDiagnosticCode.CONNECTION_FAILED,
-            "failed",
-            startedAt,
-            sizeBytes,
-          ),
-      );
+      const result = stage === "send"
+        ? this.failureResult(
+          SmtpDiagnosticCode.CONNECTION_LOST,
+          "unknown",
+          startedAt,
+          sizeBytes,
+        )
+        : this.failureResult(
+          SmtpDiagnosticCode.CONNECTION_FAILED,
+          "failed",
+          startedAt,
+          sizeBytes,
+        );
+      // nodemailer can close the connection just before handing a definite refusal to the
+      // send callback in the same turn, so that verdict must win over the bare close.
+      queueMicrotask(() => record(result));
     });
 
     // The overall deadline is armed only once the connection is established: nodemailer
@@ -616,6 +647,7 @@ export class EmailSmtpClient implements SmtpTransport {
     startedAt: number,
     sizeBytes: number,
     recipients: string[],
+    unfinishedReply?: UnfinishedReply,
   ): SmtpSubmitResult {
     const { code, command, responseCode, hasResponse, systemFailure } = readErrorFields(err);
     const explicitRejection = responseCode !== undefined && responseCode >= 400 &&
@@ -634,7 +666,7 @@ export class EmailSmtpClient implements SmtpTransport {
       } else if (code === "EENVELOPE") {
         // Envelope rejected without a parseable reply.
         safeCode = SmtpDiagnosticCode.REJECTED;
-      } else if (responseCode !== undefined || hasResponse) {
+      } else if (responseCode !== undefined || hasResponse || unfinishedReply) {
         // Truncated, non-negative, or unparseable final reply: acceptance cannot be
         // confirmed, so the outcome stays unknown rather than claiming failure.
         return this.failureResult(
@@ -642,7 +674,7 @@ export class EmailSmtpClient implements SmtpTransport {
           "unknown",
           startedAt,
           sizeBytes,
-          responseCode,
+          responseCode ?? unfinishedReply?.responseCode,
         );
       } else {
         return this.failureResult(

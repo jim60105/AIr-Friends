@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - PNG, JPEG and AVIF images sent with `send-file` to Discord or Misskey are now converted to lossless WebP, with Stable Diffusion generation data copied into the EXIF `UserComment` so stable-diffusion-webui and Civitai can still read it. Animated images, email attachments, and images that cannot be converted in time or within the size limits are sent unchanged.
 
+### Security
+
+- Dependencies with known vulnerabilities are updated: `nodemailer` to 10.6.7, `mailparser` to 3.15.5, `zod` to 4.6.7, and `discord.js` to 14.28.1, which brings patched `undici` and `ws`. `domutils` is overridden to 4.1.2 because the HTML parser still asks for a 3.x release and none is patched.
+
 ## [0.39.0] - 2026-12-03
 
 ### Added

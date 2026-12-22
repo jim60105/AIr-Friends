@@ -30,6 +30,11 @@ export interface SmtpFixtureOptions {
   rejectRecipient?: boolean;
   /** Reply 554 to the DATA command itself. */
   rejectDataCommand?: boolean;
+  /**
+   * Answer DATA with 354 even though no recipient was accepted, which RFC 2920 section 3.1
+   * permits. By default the fixture refuses it with 554, as common servers do.
+   */
+  acceptDataWithoutRecipients?: boolean;
   /** Final DATA response code; 4xx/5xx mean explicit rejection. */
   finalResponseCode?: number;
   /** Raw final DATA response text (e.g. `2500 2.0.0 Ok`), overriding the code form. */
@@ -62,6 +67,8 @@ export interface SmtpAuthAttempt {
 }
 
 const DATA_TERMINATOR = Buffer.from("\r\n.\r\n");
+/** An empty message: the terminator directly follows the 354 reply. */
+const EMPTY_DATA = Buffer.from(".\r\n");
 
 /** Remove SMTP dot-stuffing from a decoded DATA payload line by line. */
 function dotUnstuff(payload: Buffer): Uint8Array {
@@ -363,6 +370,10 @@ export class EmailSmtpTestService {
 
         case "RCPT": {
           const recipient = (args.match(/<([^>]*)>/) ?? [])[1] ?? "";
+          if (this.options.rejectMailFrom) {
+            write("503 5.5.1 Need MAIL command");
+            break;
+          }
           if (this.options.rejectRecipient) {
             write("550 5.1.1 Recipient address rejected");
             break;
@@ -375,6 +386,10 @@ export class EmailSmtpTestService {
         case "DATA": {
           if (this.options.rejectDataCommand) {
             write("554 5.5.1 DATA command rejected");
+            break;
+          }
+          if (recipients.length === 0 && !this.options.acceptDataWithoutRecipients) {
+            write("554 5.5.1 No valid recipients");
             break;
           }
           inData = true;
@@ -437,6 +452,17 @@ export class EmailSmtpTestService {
       }
       if (inData) {
         dataBuffer = Buffer.concat([dataBuffer, chunk]);
+        if (
+          recipients.length === 0 &&
+          dataBuffer.subarray(0, EMPTY_DATA.length).equals(EMPTY_DATA)
+        ) {
+          // Nothing was submitted, so this is not recorded as a DATA transaction.
+          inData = false;
+          write("554 5.5.1 No valid recipients");
+          readBuffer = Buffer.concat([readBuffer, dataBuffer.subarray(EMPTY_DATA.length)]);
+          drainLines();
+          return;
+        }
         const terminatorIndex = dataBuffer.indexOf(DATA_TERMINATOR);
         if (terminatorIndex === -1) {
           return;

@@ -320,6 +320,28 @@ test("EmailSmtpClient - envelope rejections are failures with zero DATA transact
   );
 });
 
+test("EmailSmtpClient - a refused envelope stays a failure when the server still takes DATA", async () => {
+  for (const refusal of [{ rejectRecipient: true }, { rejectMailFrom: true }]) {
+    await withService(
+      {
+        tlsMode: "tls",
+        username: USERNAME,
+        password: PASSWORD,
+        acceptDataWithoutRecipients: true,
+        ...refusal,
+      },
+      async (service) => {
+        const result = await client(service, { timeoutMs: 800 }).submit(submission());
+
+        assertEquals(result.phase, "failed");
+        assertEquals(result.safeCode, SmtpDiagnosticCode.REJECTED);
+        assertEquals(result.responseCode, 550);
+        assertEquals(service.dataTransactionCount, 0);
+      },
+    );
+  }
+});
+
 test("EmailSmtpClient - explicit final rejections are failures after exactly one DATA", async () => {
   for (const finalResponseCode of [550, 451]) {
     await withService(
