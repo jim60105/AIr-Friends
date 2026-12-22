@@ -278,6 +278,12 @@ jobs:
         # The browser unpack stage resolves the latest Chromium release through
         # the GitHub API, which caps anonymous calls at 60/hour per IP and
         # answers 403 once a shared runner's quota is spent.
+        #
+        # `--network=host`: some hosted runners answer DNS for api.github.com
+        # with 127.0.0.2, where GitHub's own egress proxy listens on the runner.
+        # In podman's private build network that address is the container itself,
+        # so every connection is refused. The flag covers every RUN step, which is
+        # acceptable on an ephemeral runner with a read-only token.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -286,7 +292,10 @@ jobs:
           printf '%s' "$GITHUB_TOKEN" > "$token_file"
           # The secret is now a file; no process below may inherit the variable.
           unset GITHUB_TOKEN
-          podman build --target final \
+          # Show whether this runner intercepts the API and who signs its TLS.
+          echo "api.github.com resolves to: $(getent ahostsv4 api.github.com | head -n1)"
+          echo "api.github.com certificate: $(curl -sSv -m 20 -o /dev/null https://api.github.com/rate_limit 2>&1 | grep -i 'issuer:')"
+          podman build --network=host --target final \
             --secret id=github_token,src="$token_file" \
             -t air-friends:ci .
 
